@@ -1,0 +1,182 @@
+"""Exercise release data integrity, geometry, admission and experiment pairing."""
+from argparse import Namespace
+from collections import Counter
+from hashlib import sha256
+import io
+import json
+import shutil
+import tarfile
+
+import numpy as np
+import pytest
+
+from mineral.config import ASSETS, BANKS
+from mineral.dashboard import handler
+from mineral.data import enough_space, extract_asset, label_identity, validate_observations
+from mineral.navigation import Navigation
+from mineral.benchmark import collect
+from mineral.geometry import panel_id, surface_error_m
+from mineral.imagery import inspect, products, read_json
+from mineral.simulate import OUTPUT, SOURCES, VARIANTS, augment, blur_kernel, propagate, trajectory_specs
+
+
+def test_trajectories_and_variants():
+    specs = list(trajectory_specs(241128))
+    assert Counter(s["bin"] for s in specs) == {a:2 for a in (40,80,120,160,200)}
+    first = list(propagate(specs[0], .7, 25))
+    assert first == list(propagate(specs[0], .7, 25))
+    assert all(b.time_s > a.time_s for a,b in zip(first,first[1:]))
+    assert any(b.lon < a.lon for a,b in zip(first,first[1:]))
+    image = np.random.default_rng(8).integers(1,256,(128,128),dtype="u1")
+    variants = augment(image,15,90,2.,8)
+    assert set(variants) == set(VARIANTS)
+    assert all(x.shape == image.shape and x.dtype == image.dtype for x in variants.values())
+    assert variants["original"] is image
+    for name in ("clahe","motion_blur"):
+        assert not np.array_equal(image,variants[name])
+    assert np.isclose(blur_kernel(15,90).sum(),1)
+    assert np.count_nonzero(blur_kernel(15,90)[:,7]) == 15
+
+
+def test_tracking_receives_only_estimates():
+    class Matcher:
+        def __init__(self):
+            self.calls = []
+
+        def step(self, image, prior=None):
+            self.calls.append((image,prior))
+            return {"pose":{"lon":359.99,"lat":.1} if image=="first" else None}
+
+    engine = Matcher()
+    nav = Navigation(engine,"tracking")
+    for image in ("first","second","third"):
+        nav.step(image)
+    assert engine.calls == [("first",None),("second",(359.99,.1)),("third",None)]
+    engine = Matcher()
+    nav = Navigation(engine,"lost")
+    nav.step("first")
+    nav.step("second")
+    assert engine.calls == [("first",None),("second",None)]
+    assert surface_error_m(359.99,0,.01,0) < 650
+    assert panel_id(360,-.1) == 0
+
+
+def test_pds_catalog_and_label_identity(tmp_path):
+    counts = Counter(row[0] for row in products())
+    assert counts == {"MI":7200,"TC":960}
+    sensor, name, _, label_url, image_url = products()[0]
+    label = tmp_path/"tile.lbl"
+    label.write_text(f'PDS_VERSION_ID = "PDS3"\nDATA_SET_ID = "SLN-L-MI-5-MAP-V3.0"\n^IMAGE = "{name}.img"\n')
+    label_identity(label,sensor,name)
+    with pytest.raises(ValueError,match="Incorrect PDS dataset"):
+        label_identity(label,"TC",name)
+    assert label_url.startswith("https://data.darts.isas.jaxa.jp/")
+    assert image_url.endswith(name+".img")
+
+
+@pytest.mark.parametrize("sensor", SOURCES)
+def test_arc_raster_metadata(sensor):
+    raw = ASSETS/"raw"
+    row = next(r for r in products() if r[0] == sensor)
+    path = raw/sensor/row[1]/(row[1]+".lbl")
+    if not path.is_file():
+        pytest.skip("Official PDS fixture unavailable")
+    v = inspect(ASSETS,sensor,row[1],row[2])
+    assert v["native_m"] == pytest.approx(14.806 if sensor == "MI" else 7.403,rel=1e-4)
+    assert v["band"] == (2 if sensor == "MI" else 1)
+
+
+def test_disk_preflight_and_asset_extraction(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil,"disk_usage",lambda path:Namespace(free=200_000_000))
+    enough_space(tmp_path/"nested",download=1_000_000)
+    with pytest.raises(OSError,match="Need"):
+        enough_space(tmp_path/"nested",download=180_000_000,extracted=60_000_000)
+    payload = b"bank bytes"
+    bundle = tmp_path/"asset.tar"
+    with tarfile.open(bundle,"w") as stream:
+        member = tarfile.TarInfo("databases/bank")
+        member.size = len(payload)
+        stream.addfile(member,io.BytesIO(payload))
+    matches = {"databases/bank":{"bytes":len(payload),"sha256":sha256(payload).hexdigest()}}
+    extract_asset(bundle,tmp_path,matches)
+    assert (tmp_path/"banks/bank").read_bytes() == payload
+    with pytest.raises(ValueError,match="Unexpected archive member"):
+        extract_asset(bundle,tmp_path,{})
+
+
+def test_benchmark_summary_keeps_rejections(tmp_path):
+    fields = {"id":"MI-observation","variant":"clahe","mode":"lost","source":"MI","trajectory":"120-inclined",
+              "altitude_km":120,"top1":False,"top3":True,"top5":True,"total_ms":1,"cold_open_ms":0,
+              "rss_sampled_mean_bytes":100,"rss_sampled_peak_bytes":110,"local_failed":False,
+              "recovery_attempt":False,"recovery_success_1km":False}
+    files = set()
+    for algo, error in (("orb",None),("dense",.04)):
+        p = tmp_path/f"{algo}.json"
+        p.write_text(json.dumps([{"row":{**fields,"algorithm":algo,"surface_error_km":error}}]))
+        files.add(p)
+    collect(tmp_path,files)
+    summary = read_json(tmp_path/"summary.json")
+    assert summary["paired_rows"] == 2
+    assert any(x["algorithm"]=="orb" and x["rejected"]==1 for x in summary["groups"])
+    assert any(x["algorithm"]=="dense" and x["within_0.1km"]==1 for x in summary["groups"])
+    assert (tmp_path/"results.csv").is_file()
+
+
+def test_dashboard_loads_without_socket(tmp_path):
+    entry = handler(tmp_path,BANKS,[],1024)
+    request = object.__new__(entry)
+    request.path = "/"
+    responses = []
+    request.reply = lambda *args, **kw: responses.append((args,kw))
+    request.do_GET()
+    assert b"MINERAL" in responses[0][0][0]
+    request.path = "/api/setup"
+    request.do_GET()
+    assert responses[1][0][0]["trajectories"] == []
+
+
+def test_release_inventory_if_installed():
+    if not (OUTPUT/"observations").is_dir():
+        pytest.skip("Release PNG assets unavailable")
+    document = read_json(OUTPUT/"manifests/observations.json")
+    assert len(document["trajectories"]) == 10
+    assert len(document["observations"]) == 500
+    installed = [s for s in SOURCES if (OUTPUT/"observations/original"/s).is_dir()]
+    assert len(list((OUTPUT/"observations").rglob("*.png"))) == 750*len(installed)
+    assert all(r["source_coverage_fraction"] >= .995 for r in document["observations"])
+    assert set(Counter((r["instrument"],r["altitude_bin_km"]) for r in document["observations"]).values()) == {50}
+    validate_observations(OUTPUT,installed)
+
+
+def test_resumable_download_checks_sha256(tmp_path, monkeypatch):
+    from mineral import data
+
+    content = b"verified product bytes"
+    target = tmp_path/"product.img"
+    partial = target.with_suffix(".img.part")
+    partial.write_bytes(content[:5])
+
+    class Response:
+        status_code = 206
+        headers = {"Content-Range": f"bytes 5-{len(content)-1}/{len(content)}"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_content(self, chunk_size):
+            yield content[5:]
+
+    def get(url, **kwargs):
+        assert kwargs["headers"]["Range"] == "bytes=5-"
+        return Response()
+
+    monkeypatch.setattr(data.requests,"get",get)
+    data.fetch("https://example.invalid/product.img", target, len(content), sha256(content).hexdigest())
+    assert target.read_bytes() == content
+    assert not partial.exists()

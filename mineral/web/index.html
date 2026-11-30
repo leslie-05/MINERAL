@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MINERAL · Lunar navigation</title>
+<link rel="stylesheet" href="/console.css">
+<script src="/console.js" defer></script>
+</head>
+<body>
+<header class="masthead">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i></span><div><h1>MINERAL</h1><p>Lunar optical navigation</p></div></div>
+  <div class="mission-status" role="status"><span class="signal" aria-hidden="true"></span><span id="status">Connecting to navigation data</span></div>
+</header>
+<main>
+  <form id="controls" class="controls">
+    <label>Instrument<select id="source"></select></label>
+    <label>Altitude<select id="altitude"></select></label>
+    <label>Trajectory<select id="trajectory"></select></label>
+    <label>Observation<select id="variant"></select></label>
+    <label>Navigation<select id="mode"></select></label>
+    <label>Matcher<select id="method"></select></label>
+  </form>
+  <div class="grid">
+    <section class="map-panel">
+      <header><h2>Lunar track</h2><span id="coordinate" class="engraved">—</span></header>
+      <div class="map-wrap">
+        <canvas id="moon" width="780" height="420" aria-label="Orthographic lunar view and observation footprint"></canvas>
+      </div>
+      <canvas id="strip" width="780" height="126" aria-label="Equirectangular Kaguya coverage from minus ten to plus ten degrees"></canvas>
+      <div class="map-key"><span class="truth">Ground truth</span><span class="dense">Dense fix</span><span class="orb">ORB fix</span><span class="failed">Rejected</span></div>
+      <div class="attribution">Kaguya MI / TC · ISAS/JAXA DARTS · ±10° reference corridor</div>
+    </section>
+    <section class="match-panel">
+      <header><h2>Optical solution</h2><span id="frame-name" class="engraved">—</span></header>
+      <div class="views" id="views"></div>
+      <div id="telemetry" class="telemetry"></div>
+    </section>
+  </div>
+  <section class="playback" aria-label="Trajectory playback">
+    <div class="transport">
+      <button id="prev" aria-label="Previous frame">‹</button><button id="play">Play</button><button id="next" aria-label="Next frame">›</button>
+    </div>
+    <label class="scrub"><span id="frame-label">Frame 1</span><input id="frame" type="range" min="0" max="0" value="0" aria-label="Frame"></label>
+    <label class="speed">Speed<select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+  </section>
+  <p class="error" id="error" role="alert" hidden></p>
+</main>
+</body>
+</html>

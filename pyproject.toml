@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mineral-lunar-navigation"
+version = "1.0.0"
+description = "CPU lunar optical navigation with Kaguya imagery"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {file = "LICENSE"}
+dependencies = [
+  "numpy>=1.26,<3",
+  "opencv-python-headless>=4.8,<6",
+  "rasterio>=1.3,<2",
+  "requests>=2.31,<3",
+  "psutil>=5.9,<8",
+]
+
+[project.optional-dependencies]
+study = ["pandas>=2,<4", "matplotlib>=3.8,<4", "python-pptx>=1,<2", "jupyterlab>=4,<5"]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+mineral = "mineral.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["mineral*"]
+
+[tool.setuptools.package-data]
+mineral = ["web/*", "native/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

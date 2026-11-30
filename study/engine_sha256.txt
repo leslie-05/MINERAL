@@ -1,0 +1,2 @@
+b8112dfcb52a8fedabefe1ee060db93fd0b4c37568299a95f3754a17de845c20  mineral/native/dense.cpp
+a665d7bb4c98675b355272e0b1be626bc88d552cb81e61b08beecb6ba8750712  mineral/native/refine.hpp

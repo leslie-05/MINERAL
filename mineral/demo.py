@@ -1,0 +1,47 @@
+"""Run both CPU matchers on the included Kaguya demonstration frames."""
+import argparse
+
+from mineral.config import ASSETS
+from mineral.navigation import DATABASES, MODES, Navigation
+from mineral.matchers import METHODS
+from mineral.geometry import surface_error_m
+from mineral.imagery import read_json
+from mineral.simulate import OUTPUT, SOURCES, VARIANTS
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--source", choices=SOURCES, default="MI")
+    p.add_argument("--variant", choices=VARIANTS, default="original")
+    p.add_argument("--mode", choices=MODES, default="lost")
+    p.add_argument("--frames", type=int, default=1)
+    p.add_argument("--trajectory", default="120-equatorial")
+    p.add_argument("--method", choices=[*METHODS, "both"], default="both")
+    args = p.parse_args(argv)
+    if args.frames < 1:
+        p.error("Frame count must be positive")
+    path = OUTPUT/"trajectories"/f"{args.trajectory}.json"
+    if not path.resolve().is_relative_to(OUTPUT/"trajectories"):
+        p.error("Invalid trajectory name")
+    records = [row for row in read_json(path)["observations"] if row["instrument"] == args.source][:args.frames]
+    if len(records) != args.frames:
+        p.error("Frame count exceeds the chosen trajectory")
+    for name in METHODS if args.method == "both" else (args.method,):
+        with METHODS[name](DATABASES,args.source,1024) as engine:
+            nav = Navigation(engine,args.mode)
+            for row in records:
+                path = OUTPUT/row["images"][args.variant]["path"]
+                if args.frames == 1 and not path.is_file() and args.trajectory == "120-equatorial":
+                    path = ASSETS/"samples"/f"{args.source}-{args.variant}.png"
+                result = nav.step(path)
+                pose = result["pose"]
+                info = "rejected"
+                if pose:
+                    error = surface_error_m(pose["lon"],pose["lat"],row["lon"],row["lat"])
+                    info = f"{pose['lon']:.5f}° E, {pose['lat']:.5f}°, {error:.1f} m surface error"
+                print(f"{name:5} {row['id']} {result['method']:13} {info}; "
+                      f"{result['metrics']['total_ms']:.0f} ms", flush=True)
+
+
+if __name__ == "__main__":
+    main()
