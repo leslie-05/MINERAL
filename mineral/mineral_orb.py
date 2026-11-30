@@ -11,6 +11,7 @@ from mineral.database import Database
 from mineral.features import compress, enhance, orb_features, prepare
 from mineral.geometry import (METRES_PER_DEGREE, delta_lon, estimate_pose, focal_pixels,
                               local_panels, panel_id, tangent)
+from mineral.imagery import read_gray
 from mineral.navigation import ALL_PANELS, ResourceTrace, score_cells
 
 
@@ -92,7 +93,7 @@ class Orb(AbstractContextManager):
         comparisons = 0
         try:
             with trace.stage("load"):
-                pixels = cv2.imread(str(Path(image)), cv2.IMREAD_GRAYSCALE)
+                pixels = read_gray(image)
                 if pixels is None:
                     raise ValueError(f"Could not decode {image}")
             with trace.stage("preprocessing"):

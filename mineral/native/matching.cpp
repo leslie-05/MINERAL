@@ -1,7 +1,14 @@
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+
+#ifdef _WIN32
+#define MINERAL_EXPORT __declspec(dllexport)
+#else
+#define MINERAL_EXPORT
+#endif
 
 namespace {
 constexpr int candidates = 4;
@@ -12,13 +19,13 @@ int suffix_distance(const uint8_t* a, const uint8_t* b, int n) {
         uint64_t left, right;
         std::memcpy(&left, a, 8);
         std::memcpy(&right, b, 8);
-        distance += __builtin_popcountll(left ^ right);
+        distance += std::bitset<64>(left ^ right).count();
         a += 8;
         b += 8;
         n -= 8;
     }
     for (int j = 0; j < n; ++j) {
-        distance += __builtin_popcount(unsigned(a[j] ^ b[j]));
+        distance += std::bitset<8>(a[j] ^ b[j]).count();
     }
     return distance;
 }
@@ -99,13 +106,13 @@ static uint64_t match_cells(const uint8_t* queries, int query_count, int bytes,
     return comparisons;
 }
 
-extern "C" void mineral_match_cells(const uint8_t* queries, int query_count, int bytes,
+extern "C" MINERAL_EXPORT void mineral_match_cells(const uint8_t* queries, int query_count, int bytes,
                                      const uint8_t* rows, const uint32_t* offsets, uint64_t active,
                                      int cutoff, int32_t* best_rows, uint16_t* distances, uint16_t* cells) {
     match_cells(queries, query_count, bytes, rows, offsets, active, cutoff, best_rows, distances, cells);
 }
 
-extern "C" uint64_t mineral_match_cells_counted(const uint8_t* queries, int query_count, int bytes,
+extern "C" MINERAL_EXPORT uint64_t mineral_match_cells_counted(const uint8_t* queries, int query_count, int bytes,
                                                 const uint8_t* rows, const uint32_t* offsets, uint64_t active,
                                                 int cutoff, int32_t* best_rows, uint16_t* distances, uint16_t* cells) {
     return match_cells(queries, query_count, bytes, rows, offsets, active, cutoff, best_rows, distances, cells);

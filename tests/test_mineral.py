@@ -116,16 +116,52 @@ def test_benchmark_summary_keeps_rejections(tmp_path):
               "rss_sampled_mean_bytes":100,"rss_sampled_peak_bytes":110,"local_failed":False,
               "recovery_attempt":False,"recovery_success_1km":False}
     files = set()
-    for algo, error in (("orb",None),("dense",.04)):
-        p = tmp_path/f"{algo}.json"
-        p.write_text(json.dumps([{"row":{**fields,"algorithm":algo,"surface_error_km":error}}]))
+    for reference, algo, error in (("TC","orb",None),("TC","dense",.04),("MI","orb",.02)):
+        p = tmp_path/f"{reference}-{algo}.json"
+        p.write_text(json.dumps([{"row":{**fields,"reference":reference,"algorithm":algo,"surface_error_km":error}}]))
         files.add(p)
     collect(tmp_path,files)
     summary = read_json(tmp_path/"summary.json")
+    assert summary["rows"] == 3
     assert summary["paired_rows"] == 2
     assert any(x["algorithm"]=="orb" and x["rejected"]==1 for x in summary["groups"])
     assert any(x["algorithm"]=="dense" and x["within_0.1km"]==1 for x in summary["groups"])
+    assert {group["reference"] for group in summary["groups"] if "reference" in group} == {"TC"}
     assert (tmp_path/"results.csv").is_file()
+
+
+def test_native_matchers_with_unicode_paths(tmp_path):
+    from mineral.database import write_database
+    from mineral.dense_navigation import ENGINE
+    from mineral.matchers import METHODS
+    from mineral.simulate import write_png
+
+    if not ENGINE.is_file():
+        pytest.skip("Run python -m mineral setup to build both native engines")
+    banks = tmp_path/"月面 banks"
+    atlas = banks/"dense"
+    atlas.mkdir(parents=True)
+    files = {"MI.bin": 360 * 20 * 128**2, "MI.detail.p4": 360 * 20 * 128**2 // 2}
+    files.update({f"MI_{level}.detail.p4": 360 * 20 * level**2 // 2 for level in (80,56,40,32)})
+    for name, length in files.items():
+        with (atlas/name).open("wb") as stream:
+            stream.truncate(length)
+    write_database(banks/"MI_96", "MI", 96, np.zeros((1, 2), dtype="u2"),
+                   np.zeros(1, dtype="u1"), np.zeros((1, 32), dtype="u1"))
+    image = tmp_path/"月面 frame.png"
+    write_png(image, np.full((512, 512), 128, dtype="u1"))
+    codes = np.zeros((1, 12), dtype="u1")
+    with METHODS["orb"](banks,"MI",512) as orb:
+        rows, distances, cells = orb.database.match(codes, [0])
+        assert (rows[0, 0], distances[0, 0], cells[0, 0]) == (0, 0, 0)
+        assert orb.database.match_counted(codes, [0])[3] == 1
+        result = orb.step(image)
+        assert result["pose"] is None
+        assert result["metrics"]["lifetime_peak_rss_bytes"] > 0
+    with METHODS["dense"](banks,"MI",512) as dense:
+        result = dense.step(image)
+        assert result["pose"] is None
+        assert result["metrics"]["peak_rss_bytes"] > 0
 
 
 def test_dashboard_loads_without_socket(tmp_path):

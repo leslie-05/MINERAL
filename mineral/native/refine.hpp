@@ -170,7 +170,7 @@ Verified refine(const Image &image, const Bank &bank, const Candidate &candidate
         }
     }
     if (!result.matches.empty()) result.spread = std::sqrt(sum_square / result.matches.size());
-    result.accepted = result.matches.size() >= 9 && __builtin_popcount(quadrants) >= 3;
+    result.accepted = result.matches.size() >= 9 && std::bitset<4>(quadrants).count() >= 3;
     return result;
 }
 

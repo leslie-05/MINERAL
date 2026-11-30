@@ -118,8 +118,10 @@ def augment(image, length, angle, clip, grid):
 def write_png(path, image):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp.png")
-    if not cv2.imwrite(str(temporary), image, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+    ok, encoded = cv2.imencode(".png", image, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+    if not ok:
         raise OSError(f"Could not write {temporary}")
+    temporary.write_bytes(encoded.tobytes())
     temporary.replace(path)
 
 

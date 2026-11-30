@@ -21,7 +21,7 @@ import psutil
 
 from mineral.config import ASSETS, IMAGE_SIZES, ROOT
 from mineral.navigation import DATABASES, MODES, Navigation
-from mineral.matchers import METHODS
+from mineral.matchers import METHODS, REFERENCE_CHOICES, reference_sensor
 from mineral.geometry import panel_id, surface_error_m
 from mineral.imagery import read_json, save_json
 from mineral.simulate import OUTPUT, SOURCES, VARIANTS
@@ -85,7 +85,7 @@ def reuse_equivalent_shard(path, dataset, trajectory, rows, variant, sensor):
 
 
 def worker(task):
-    sensor, algorithm, mode, variant, trajectory, rows, dataset, databases, size, path = task
+    sensor, reference, algorithm, mode, variant, trajectory, rows, dataset, databases, size, path = task
     if path.is_file():
         return path
     rows = [r for r in rows if r["instrument"] == sensor]
@@ -93,13 +93,13 @@ def worker(task):
         return path
     results = []
     started = perf_counter()
-    with METHODS[algorithm](databases, sensor, size) as engine:
+    with METHODS[algorithm](databases, reference, size) as engine:
         cold_ms = (perf_counter()-started)*1000
         nav = Navigation(engine, mode)
         previous_good = None
         for row in rows:
             image = dataset/row["images"][variant]["path"]
-            item = {"algorithm": algorithm, "source": sensor, "reference": sensor, "mode": mode,
+            item = {"algorithm": algorithm, "source": sensor, "reference": reference, "mode": mode,
                     "variant": variant, "trajectory": trajectory, "id": row["id"], "frame": row["frame"],
                     "time_s": row["time_s"], "altitude_km": row["altitude_bin_km"], "width": size,
                     "truth_lon": row["lon"], "truth_lat": row["lat"], "truth_altitude_km": row["altitude_km"],
@@ -148,14 +148,19 @@ def collect(output, files):
         writer.writeheader()
         writer.writerows(rows)
     temporary.replace(output/"results.csv")
+    def case(row):
+        return row["id"], row["source"], row.get("reference", row["source"]), row["variant"], row["mode"]
+
     pairs = defaultdict(set)
     for row in rows:
-        pairs[(row["id"], row["variant"], row["mode"])].add(row["algorithm"])
-    paired = [row for row in rows if len(pairs[(row["id"], row["variant"], row["mode"])]) == 2]
+        pairs[case(row)].add(row["algorithm"])
+    paired = [row for row in rows if pairs[case(row)] == METHODS.keys()]
     groups = defaultdict(list)
     for row in paired:
+        row = {"reference": row["source"], **row}
         for dimensions in [(), ("source",), ("altitude_km",), ("trajectory",), ("variant",), ("mode",),
-                           ("source", "altitude_km", "variant", "mode")]:
+                           ("source", "altitude_km", "variant", "mode"), ("source", "reference"),
+                           ("source", "reference", "altitude_km", "variant", "mode")]:
             groups[(row["algorithm"], tuple((k, row[k]) for k in dimensions))].append(row)
     summary = []
     for (algorithm, dimensions), group in groups.items():
@@ -164,6 +169,7 @@ def collect(output, files):
         rates = {f"within_{threshold:g}km": sum(e <= threshold for e in errors)/count
                  for threshold in (.1, .5, 1., 3.5)}
         attempted = sum(r["recovery_attempt"] for r in group)
+        rss_means = [r["rss_sampled_mean_bytes"] for r in group if r["rss_sampled_mean_bytes"] is not None]
         summary.append({"algorithm": algorithm, **dict(dimensions), "n": count, **rates,
                         "top1": sum(r["top1"] for r in group)/count,
                         "top3": sum(r["top3"] for r in group)/count,
@@ -176,8 +182,9 @@ def collect(output, files):
                         "p95_error_km": float(np.percentile(errors, 95)) if errors else None,
                         "median_steady_ms": median([r["total_ms"] for r in group if r["cold_open_ms"] is None]),
                         "median_query_ms": median([r["total_ms"] for r in group]),
-                        "mean_rss_bytes": statistics.mean(r["rss_sampled_mean_bytes"] for r in group),
-                        "peak_sampled_rss_bytes": max(r["rss_sampled_peak_bytes"] for r in group),
+                        "mean_rss_bytes": statistics.mean(rss_means) if rss_means else None,
+                        "peak_sampled_rss_bytes": max((r["rss_sampled_peak_bytes"] for r in group
+                                                       if r["rss_sampled_peak_bytes"] is not None), default=None),
                         "recovery_attempts": attempted,
                         "recoveries_1km": sum(r["recovery_success_1km"] for r in group),
                         "local_failures": sum(r["local_failed"] for r in group)})
@@ -189,10 +196,13 @@ def median(values):
 
 
 def host():
-    try:
-        cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True, stderr=subprocess.DEVNULL).strip()
-    except (OSError, subprocess.CalledProcessError):
-        cpu = platform.processor()
+    cpu = platform.processor()
+    if platform.system() == "Darwin":
+        try:
+            cpu = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string"],
+                                          text=True, stderr=subprocess.DEVNULL).strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
     return {"platform": platform.platform(), "machine": platform.machine(), "cpu": cpu,
             "logical_cores": psutil.cpu_count(), "ram_bytes": psutil.virtual_memory().total,
             "python": platform.python_version(), "opencv": cv2.__version__,
@@ -203,36 +213,43 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--dataset", type=Path, default=OUTPUT)
     p.add_argument("--databases", type=Path, default=DATABASES)
-    p.add_argument("--output", type=Path, default=RESULTS)
+    p.add_argument("--output", type=Path, help="Defaults to assets/.runs/benchmark, with a suffix for other reference selections")
     p.add_argument("--size", type=int, choices=IMAGE_SIZES, default=1024)
     p.add_argument("--frames", type=int, help="First N frames per trajectory and source")
     p.add_argument("--trajectory", nargs="+")
     p.add_argument("--variant", nargs="+", choices=VARIANTS, default=VARIANTS)
     p.add_argument("--mode", nargs="+", choices=MODES, default=MODES)
     p.add_argument("--source", nargs="+", choices=SOURCES, default=SOURCES)
+    p.add_argument("--reference", choices=REFERENCE_CHOICES, default="same",
+                   help="Reference bank for both algorithms. 'cross' uses the other instrument for each source.")
     p.add_argument("--jobs", type=int, default=1, help="Independent workers. Use one for resource comparisons.")
     p.add_argument("--wait-for-dataset", action="store_true", help="Wait for the simulator to write each trajectory")
     args = p.parse_args(argv)
     if args.jobs < 1 or (args.frames is not None and args.frames < 1):
         p.error("Choose positive job and frame counts")
-    root = args.output.resolve()
+    suffix = "" if args.reference == "same" else f"-{args.reference.lower()}"
+    root = (args.output or RESULTS.with_name(RESULTS.name + suffix)).resolve()
     shards = root/"shards"
     shards.mkdir(parents=True, exist_ok=True)
     def locator(path):
         path = path.resolve()
-        return str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+        return path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
 
     config = {"dataset": locator(args.dataset), "databases": locator(args.databases),
               "size": args.size, "frames": args.frames, "trajectory": args.trajectory,
               "variants": list(args.variant), "modes": list(args.mode), "sources": list(args.source),
-              "jobs": args.jobs}
+              "jobs": args.jobs, "reference": args.reference}
     stamp = root/"run.json"
     if stamp.exists():
         previous = read_json(stamp)
+        previous["config"].setdefault("reference", "same")
         for entry in ("dataset", "databases"):
             previous["config"][entry] = locator(ROOT/previous["config"][entry])
         if previous["config"] != config:
             p.error("Use a distinct output directory for a changed experiment")
+        previous_os = previous["host"]["platform"].split("-", 1)[0]
+        if previous_os != platform.platform().split("-", 1)[0]:
+            p.error("Use a distinct output directory for benchmark timings on a different operating system")
         previous["config"] = config
     else:
         previous = {"config": config, "host": host()}
@@ -261,10 +278,12 @@ def main(argv=None):
                     raise ValueError(f"No selected frames for {name}")
                 fingerprint = sha256(path.read_bytes()).hexdigest()[:16]
                 for sensor, mode, variant, algorithm in product(args.source, args.mode, args.variant, METHODS):
-                    destination = shards/f"{name}-{sensor}-{mode}-{variant}-{algorithm}-{fingerprint}.json"
+                    reference = reference_sensor(sensor, args.reference)
+                    catalog = sensor if reference == sensor else f"{sensor}_to_{reference}"
+                    destination = shards/f"{name}-{catalog}-{mode}-{variant}-{algorithm}-{fingerprint}.json"
                     intended.add(destination)
                     if not destination.is_file():
-                        task = (sensor, algorithm, mode, variant, name, rows, args.dataset.resolve(),
+                        task = (sensor, reference, algorithm, mode, variant, name, rows, args.dataset.resolve(),
                                 args.databases.resolve(), args.size, destination)
                         jobs[pool.submit(worker, task)] = destination
                 pending.remove(name)

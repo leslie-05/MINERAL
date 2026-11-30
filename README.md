@@ -6,7 +6,9 @@ CPU lunar optical navigation from Kaguya imagery. Compare dense matching and ORB
 
 ## Start here
 
-From this directory on macOS, with Python 3.11+ and Xcode command-line tools:
+### macOS
+
+From this directory, with Python 3.11+ and Xcode command-line tools:
 
 ```sh
 brew install libpng pkg-config
@@ -15,6 +17,27 @@ python -m mineral setup
 python -m mineral demo
 python -m mineral view
 ```
+
+### Windows x64
+
+Install 64-bit Python 3.12, Git, CMake on PATH, and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. Run these commands from the MINERAL folder in PowerShell. Setup compiles both matchers and uses vcpkg to build libpng. [Visual Studio installation](https://learn.microsoft.com/en-us/visualstudio/install/install-visual-studio) · [vcpkg setup](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started)
+
+```powershell
+git clone https://github.com/microsoft/vcpkg.git "$env:USERPROFILE\vcpkg"
+& "$env:USERPROFILE\vcpkg\bootstrap-vcpkg.bat"
+py -3.12 -m pip install -e .
+py -3.12 -m mineral setup --vcpkg-root "$env:USERPROFILE\vcpkg"
+```
+
+If you already have vcpkg, pass its folder to `--vcpkg-root` or set `VCPKG_ROOT`. On a fresh clone, copy the release archives into `assets/.release`, then run the following commands.
+
+```powershell
+py -3.12 -m mineral data download --subset --source both --cache assets/.release
+py -3.12 -m mineral demo
+py -3.12 -m mineral view
+```
+
+Use `py -3.12` in place of `python` in the examples below. The Windows dense engine uses PocketFFT. Its BSD license is in the bundled header. [PocketFFT source](https://github.com/mreineck/pocketfft/tree/4d865cba24359b05b37da4e75aee24498c3b78e7)
 
 Open [the local console](http://127.0.0.1:8765). The demo runs both engines at 120 km. The console replays measured matches by default and runs the CPU engines for settings without saved results. Use `python -m mineral --help` for all commands.
 
@@ -46,6 +69,20 @@ python -m pytest -q
 ```
 
 Omit `--frames` to run the complete benchmark. The included data are simulated north-up, nadir views derived from maps that can share imagery with the reference banks. These are desktop prototype results. The full run used eight parallel workers with separate matcher processes per shard.
+
+The bundled timings, figures and `study/engine_sha256.txt` describe the original macOS same-instrument benchmark.
+
+### Cross-catalog testing
+
+`--reference cross` searches the TC bank for MI observations and the MI bank for TC observations. Both matchers use the same reference instrument and observation frames for each comparison. For a single direction, pass `--source MI --reference TC` or `--source TC --reference MI`.
+
+```sh
+python -m mineral demo --source MI --reference TC
+python -m mineral benchmark --reference cross --trajectory 120-north 120-south --frames 2 --variant original --output assets/.runs/cross-smoke
+python -m mineral report --benchmark assets/.runs/cross-smoke --output assets/.runs/cross-smoke/figures
+```
+
+The report command requires the `study` extra. The benchmark records the observation instrument as `source` and the bank instrument as `reference` in `results.csv`, with rates for each direction in `summary.json`. Omit the trajectory, frame and variant filters for the full cross-catalog run, which defaults to `assets/.runs/benchmark-cross`.
 
 ## Restore or rebuild the assets
 

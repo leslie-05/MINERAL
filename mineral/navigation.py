@@ -1,12 +1,14 @@
 """Reproducible comparisons, with truth confined to evaluation."""
 from contextlib import contextmanager
-import resource
 import sys
 from threading import Event, Thread
 from time import perf_counter
 
 import numpy as np
 import psutil
+
+if sys.platform != "win32":
+    import resource
 
 from mineral.config import BANKS
 from mineral.database import DISTANCE_LIMITS
@@ -73,10 +75,13 @@ class ResourceTrace:
         self.stop.set()
         self.thread.join()
         rss = max([self.base]+[max(x) for x in self.samples.values()])
-        lifetime = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform == "win32":
+            lifetime = self.process.memory_info().peak_wset
+        else:
+            lifetime = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
         return {"total_ms":total,"baseline_rss_bytes":self.base,"peak_rss_bytes":rss,
                 "peak_increment_bytes":max(0,rss-self.base),
-                "lifetime_peak_rss_bytes":lifetime*(1 if sys.platform=="darwin" else 1024),
+                "lifetime_peak_rss_bytes":lifetime,
                 **{f"{key}_ms":value for key,value in self.times.items()},
                 **{f"{key}_peak_rss_bytes":max(x) for key,x in self.samples.items()},
                 **{f"{key}_mean_rss_bytes":sum(x)//len(x) for key,x in self.samples.items()}}

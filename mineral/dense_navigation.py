@@ -3,12 +3,13 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 from mineral.config import BANKS, BUILD, IMAGE_SIZES, INSTRUMENTS
 from mineral.geometry import footprint, panel_id
 
 ATLAS_ROOT = BANKS / "dense"
-ENGINE = BUILD / "mineral_navigate"
+ENGINE = BUILD / ("mineral_navigate.exe" if sys.platform == "win32" else "mineral_navigate")
 
 
 @dataclass(frozen=True)
@@ -40,7 +41,7 @@ class Navigator:
 
     def __enter__(self):
         self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.PIPE, text=True, bufsize=1)
+                                        stderr=subprocess.PIPE, encoding="utf-8", bufsize=1)
         return self
 
     def __exit__(self, *exc):

@@ -5,6 +5,7 @@ import gzip
 import json
 from math import ceil, cos, floor, radians
 from pathlib import Path
+import sys
 from uuid import uuid4
 
 import cv2
@@ -23,6 +24,17 @@ PDS = {"TC": (1, 301989888, 2, 32766), "MI": (2, 92274688, 0, 32767)}
 MI_BLEND_WIDTH = 160
 MI_BLEND_HALO = 192
 MI_MAX_JOIN_DIFFERENCE = 160
+
+
+def read_gray(path):
+    """Read a grayscale image, including paths outside the Windows code page."""
+    if sys.platform == "win32":
+        try:
+            encoded = Path(path).read_bytes()
+        except OSError:
+            return None
+        return cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_GRAYSCALE) if encoded else None
+    return cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
 
 
 def imagery_revision(sensor):

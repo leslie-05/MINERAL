@@ -63,8 +63,8 @@ def write_database(path, sensor, bits, coordinates, panels, raw, scope="full", i
 
 @lru_cache(maxsize=2)
 def native_match(counted=False):
-    suffix = "dylib" if sys.platform == "darwin" else "so"
-    library = BUILD/f"libmineral_match.{suffix}"
+    filename = {"darwin": "libmineral_match.dylib", "win32": "mineral_match.dll"}
+    library = BUILD/filename.get(sys.platform, "libmineral_match.so")
     if not library.exists():
         raise FileNotFoundError("Run python -m mineral setup before matching")
     name = "mineral_match_cells_counted" if counted else "mineral_match_cells"

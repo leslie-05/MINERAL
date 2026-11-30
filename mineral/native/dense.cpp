@@ -1,13 +1,31 @@
 // Disk-streaming, full-geography template retrieval and local lunar registration.
-#include <Accelerate/Accelerate.h>
 #include <png.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#else
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#endif
+
+#if defined(_WIN32) || defined(MINERAL_PORTABLE_FFT)
+#define POCKETFFT_CACHE_SIZE 4
+#define POCKETFFT_NO_MULTITHREADING
+#include "pocketfft_hdronly.h"
+#else
+#include <Accelerate/Accelerate.h>
+#endif
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -34,7 +52,18 @@ double elapsed(Clock::time_point started) {
     return std::chrono::duration<double, std::milli>(Clock::now() - started).count();
 }
 
-long rss() {
+#ifdef _WIN32
+PROCESS_MEMORY_COUNTERS memory() {
+    PROCESS_MEMORY_COUNTERS info{};
+    info.cb = sizeof(info);
+    GetProcessMemoryInfo(GetCurrentProcess(), &info, info.cb);
+    return info;
+}
+
+uint64_t rss() { return memory().WorkingSetSize; }
+uint64_t peak() { return memory().PeakWorkingSetSize; }
+#else
+uint64_t rss() {
     mach_task_basic_info info{};
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     const auto status = task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
@@ -42,11 +71,12 @@ long rss() {
     return status == KERN_SUCCESS ? info.resident_size : 0;
 }
 
-long peak() {
+uint64_t peak() {
     rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     return usage.ru_maxrss;
 }
+#endif
 
 double longitude(double x) {
     return x - 360 * std::floor(x / 360);
@@ -79,7 +109,15 @@ struct Image {
 Image load_png(const std::string &path, int processing_size) {
     png_image info{};
     info.version = PNG_IMAGE_VERSION;
-    if (!png_image_begin_read_from_file(&info, path.c_str())) {
+#ifdef _WIN32
+    const auto filename = std::filesystem::u8path(path);
+    const std::unique_ptr<FILE, decltype(&std::fclose)> file(_wfopen(filename.c_str(), L"rb"), &std::fclose);
+    if (!file) throw std::runtime_error("Could not open " + path);
+    const bool opened = png_image_begin_read_from_stdio(&info, file.get());
+#else
+    const bool opened = png_image_begin_read_from_file(&info, path.c_str());
+#endif
+    if (!opened) {
         throw std::runtime_error(path + ": " + info.message);
     }
     if (info.width != info.height || info.width > 2048 || info.width < static_cast<unsigned>(processing_size) ||
@@ -161,10 +199,20 @@ std::vector<float> detail(const std::vector<float> &values, int n) {
 }
 
 class Bank {
+#ifdef _WIN32
+    mutable std::ifstream file;
+#else
     int fd;
+#endif
     const bool packed;
 
-    void read_bytes(uint8_t *destination, int count, off_t offset) const {
+    void read_bytes(uint8_t *destination, int count, int64_t offset) const {
+#ifdef _WIN32
+        file.seekg(offset);
+        if (!file.read(reinterpret_cast<char *>(destination), count)) {
+            throw std::runtime_error("Could not read atlas data");
+        }
+#else
         while (count) {
             const auto got = pread(fd, destination, count, offset);
             if (got < 0 && errno == EINTR) continue;
@@ -173,16 +221,17 @@ class Bank {
             destination += got;
             offset += got;
         }
+#endif
     }
 
     void read_row(uint8_t *destination, int count, int x, int y) const {
         if (!packed) {
-            read_bytes(destination, count, static_cast<off_t>(y)*width + x);
+            read_bytes(destination, count, static_cast<int64_t>(y)*width + x);
             return;
         }
         std::array<uint8_t,side/2+1> bytes;
         const int parity = x%2;
-        read_bytes(bytes.data(), (count+parity+1)/2, static_cast<off_t>(y)*(width/2) + x/2);
+        read_bytes(bytes.data(), (count+parity+1)/2, static_cast<int64_t>(y)*(width/2) + x/2);
         for (int i = 0; i < count; ++i) {
             const int at = i+parity;
             destination[i] = (bytes[at/2] >> ((at%2)*4) & 15) * 16;
@@ -191,18 +240,30 @@ class Bank {
 
 public:
     const int width, height;
-    Bank(const std::string &path, int ppd, bool packed_pixels = false) : fd(open(path.c_str(), O_RDONLY)),
-        packed(packed_pixels),
-        width(360 * ppd), height(20 * ppd) {
+    Bank(const std::string &path, int ppd, bool packed_pixels = false) :
+#ifdef _WIN32
+        file(std::filesystem::u8path(path), std::ios::binary | std::ios::ate),
+#else
+        fd(open(path.c_str(), O_RDONLY)),
+#endif
+        packed(packed_pixels), width(360 * ppd), height(20 * ppd) {
+        const int64_t expected = static_cast<int64_t>(width) * height / (packed ? 2 : 1);
+#ifdef _WIN32
+        if (!file) throw std::runtime_error("Could not open " + path);
+        if (file.tellg() != expected) throw std::runtime_error("Unexpected atlas size " + path);
+#else
         if (fd < 0) throw std::runtime_error("Could not open " + path);
-        if (lseek(fd, 0, SEEK_END) != static_cast<off_t>(width) * height / (packed ? 2 : 1)) {
+        if (lseek(fd, 0, SEEK_END) != expected) {
             close(fd);
             throw std::runtime_error("Unexpected atlas size " + path);
         }
+#endif
     }
     Bank(const Bank &) = delete;
     Bank &operator=(const Bank &) = delete;
+#ifndef _WIN32
     ~Bank() { close(fd); }
+#endif
 
     void read(Image &result, int x, int y) const {
         if (result.width > width || (packed && result.width > side)) throw std::runtime_error("Atlas read exceeds longitude circumference");
@@ -222,20 +283,39 @@ public:
 
 struct Complex {
     std::vector<float> real = std::vector<float>(area), imag = std::vector<float>(area);
+#if !defined(_WIN32) && !defined(MINERAL_PORTABLE_FFT)
     DSPSplitComplex split() { return {real.data(), imag.data()}; }
+#endif
 };
 
 class Fourier {
+#if defined(_WIN32) || defined(MINERAL_PORTABLE_FFT)
+    const pocketfft::shape_t shape{side, side};
+    const pocketfft::stride_t strides{side * sizeof(std::complex<float>), sizeof(std::complex<float>)};
+    const pocketfft::shape_t axes{0, 1};
+    std::vector<std::complex<float>> buffer = std::vector<std::complex<float>>(area);
+public:
+    void apply(Complex &data, bool forward) {
+        for (int i = 0; i < area; ++i) buffer[i] = {data.real[i], data.imag[i]};
+        pocketfft::c2c(shape, strides, strides, axes, forward, buffer.data(), buffer.data(), 1.0f);
+        for (int i = 0; i < area; ++i) {
+            data.real[i] = buffer[i].real();
+            data.imag[i] = buffer[i].imag();
+        }
+    }
+#else
     FFTSetup setup = vDSP_create_fftsetup(exponent, kFFTRadix2);
 public:
     Fourier() {
         if (!setup) throw std::runtime_error("Could not initialize FFT");
     }
     ~Fourier() { vDSP_destroy_fftsetup(setup); }
-    void apply(Complex &data, FFTDirection direction) const {
+    void apply(Complex &data, bool forward) const {
         const auto split = data.split();
-        vDSP_fft2d_zip(setup, &split, 1, 0, exponent, exponent, direction);
+        vDSP_fft2d_zip(setup, &split, 1, 0, exponent, exponent,
+                      forward ? kFFTDirection_Forward : kFFTDirection_Inverse);
     }
+#endif
 };
 
 struct BoxSums {
@@ -330,21 +410,31 @@ class Matcher {
         }
         if (energy < values.size() * 9) return data;
         data.denominator_scale = 1 / (area * std::sqrt(energy));
-        fft.apply(data.spectrum, kFFTDirection_Forward);
+        fft.apply(data.spectrum, true);
         return data;
     }
 
     void target_spectrum() {
         for (int i = 0; i < area; ++i) target.real[i] = tile.pixels[i];
         std::fill(target.imag.begin(), target.imag.end(), 0);
-        fft.apply(target, kFFTDirection_Forward);
+        fft.apply(target, true);
         boxes.build(tile);
     }
 
     void correlate(Template &data) {
+#if defined(_WIN32) || defined(MINERAL_PORTABLE_FFT)
+        // Complex conjugate of the query times the target, matching vDSP_zvmul.
+        for (int i = 0; i < area; ++i) {
+            const float qr = data.spectrum.real[i], qi = data.spectrum.imag[i];
+            const float tr = target.real[i], ti = target.imag[i];
+            correlation.real[i] = qr * tr + qi * ti;
+            correlation.imag[i] = qr * ti - qi * tr;
+        }
+#else
         const auto q = data.spectrum.split(), t = target.split(), c = correlation.split();
         vDSP_zvmul(&q, 1, &t, 1, &c, 1, area, -1);
-        fft.apply(correlation, kFFTDirection_Inverse);
+#endif
+        fft.apply(correlation, false);
     }
 
     static bool in_search(const PanelMask &includes, double left, double right, double low, double high) {
@@ -512,19 +602,19 @@ void json_candidates(const Matcher::Retrieval &result) {
 void run(Matcher &matcher, const std::string &prefix, const std::string &path, int size,
          const std::optional<std::pair<double,double>> &prior) {
     const auto start = Clock::now();
-    const long baseline = rss();
+    const auto baseline = rss();
     const auto image = load_png(path, size);
     const double load = elapsed(start);
-    const long loaded = rss();
+    const auto loaded = rss();
     PanelMask includes;
     includes.fill(true);
     if (prior) includes = nearby(prior->first, prior->second);
     auto result = matcher.search(image, prefix, includes);
-    const long matched = rss();
+    const auto matched = rss();
     auto before_pose = Clock::now();
     auto fix = verify(image, prefix, result.candidates);
     double pose_ms = elapsed(before_pose), local_ms = 0;
-    const long localized = rss();
+    const auto localized = rss();
     const bool fallback = prior && !fix.accepted;
     double reference_ms = result.reference_ms, match_ms = result.matching_ms;
     if (fallback) {
@@ -571,26 +661,38 @@ void request(Matcher &matcher, const std::string &prefix, const std::string &lin
     }
     run(matcher, prefix, line.substr(0,tab), size, prior);
 }
-} // namespace
-
-int main(int argc, char **argv) {
+int navigate(const std::string &prefix, const std::string &resolution, const std::string &file) {
     try {
-        if (argc != 4) {
-            std::cerr << "Usage: dense ATLAS_PREFIX SIZE PNG|-\n";
-            return 2;
-        }
-        const int size = std::stoi(argv[2]);
+        const int size = std::stoi(resolution);
         if (size != 512 && size != 1024 && size != 2048) throw std::runtime_error("Unsupported processing size");
         Matcher matcher;
-        const std::string file = argv[3];
         if (file == "-") {
             std::string path;
-            while (std::getline(std::cin, path)) if (!path.empty()) request(matcher, argv[1], path, size);
+            while (std::getline(std::cin, path)) if (!path.empty()) request(matcher, prefix, path, size);
         } else {
-            request(matcher, argv[1], file, size);
+            request(matcher, prefix, file, size);
         }
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;
     }
+    return 0;
+}
+} // namespace
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+#else
+int main(int argc, char **argv) {
+#endif
+    if (argc != 4) {
+        std::cerr << "Usage: dense ATLAS_PREFIX SIZE PNG|-\n";
+        return 2;
+    }
+#ifdef _WIN32
+    return navigate(std::filesystem::path(argv[1]).u8string(), std::filesystem::path(argv[2]).u8string(),
+                    std::filesystem::path(argv[3]).u8string());
+#else
+    return navigate(argv[1], argv[2], argv[3]);
+#endif
 }
