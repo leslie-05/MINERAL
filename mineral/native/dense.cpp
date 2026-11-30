@@ -1,14 +1,14 @@
 // Disk-streaming, full-geography template retrieval and local lunar registration.
-#include <png.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <psapi.h>
-#include <cstdio>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <filesystem>
-#include <memory>
 #else
+#include <png.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
@@ -106,22 +106,70 @@ struct Image {
     }
 };
 
-Image load_png(const std::string &path, int processing_size) {
+bool valid_png_size(unsigned width, unsigned height, unsigned processing_size) {
+    return width == height && width <= 2048 && width >= processing_size && width % processing_size == 0;
+}
+
+#ifdef _WIN32
+void check_wic(HRESULT status, const char *operation, const std::string &path = {}) {
+    if (SUCCEEDED(status)) return;
+    std::ostringstream error;
+    error << operation;
+    if (!path.empty()) error << ": " << path;
+    error << " (0x" << std::hex << static_cast<uint32_t>(status) << ')';
+    throw std::runtime_error(error.str());
+}
+
+class ComApartment {
+public:
+    ComApartment() { check_wic(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "Could not initialize COM"); }
+    ComApartment(const ComApartment &) = delete;
+    ComApartment &operator=(const ComApartment &) = delete;
+    ~ComApartment() { CoUninitialize(); }
+};
+
+Image decode_png(const std::string &path, int processing_size) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    check_wic(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                               IID_PPV_ARGS(factory.GetAddressOf())), "Could not initialize Windows PNG decoder");
+    const auto filename = std::filesystem::u8path(path);
+    ComPtr<IWICBitmapDecoder> decoder;
+    check_wic(factory->CreateDecoderFromFilename(filename.c_str(), nullptr, GENERIC_READ,
+                                                WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf()),
+              "Could not open PNG", path);
+    GUID container;
+    check_wic(decoder->GetContainerFormat(&container), "Could not identify image format", path);
+    if (!IsEqualGUID(container, GUID_ContainerFormatPng)) throw std::runtime_error("Expected a PNG: " + path);
+    ComPtr<IWICBitmapFrameDecode> frame;
+    check_wic(decoder->GetFrame(0, frame.GetAddressOf()), "Could not read PNG frame", path);
+    UINT width, height;
+    check_wic(frame->GetSize(&width, &height), "Could not read PNG dimensions", path);
+    if (!valid_png_size(width, height, processing_size)) {
+        throw std::runtime_error("Expected a square PNG of at most 2048 px, divisible by processing size");
+    }
+    Image input(width, height);
+    WICPixelFormatGUID format;
+    check_wic(frame->GetPixelFormat(&format), "Could not read PNG pixel format", path);
+    IWICBitmapSource *pixels = frame.Get();
+    ComPtr<IWICFormatConverter> converter;
+    if (!IsEqualGUID(format, GUID_WICPixelFormat8bppGray)) {
+        check_wic(factory->CreateFormatConverter(converter.GetAddressOf()), "Could not create grayscale converter");
+        check_wic(converter->Initialize(frame.Get(), GUID_WICPixelFormat8bppGray, WICBitmapDitherTypeNone,
+                                       nullptr, 0, WICBitmapPaletteTypeCustom), "Could not convert PNG to grayscale", path);
+        pixels = converter.Get();
+    }
+    check_wic(pixels->CopyPixels(nullptr, width, width * height, input.pixels.data()), "Could not decode PNG pixels", path);
+    return input;
+}
+#else
+Image decode_png(const std::string &path, int processing_size) {
     png_image info{};
     info.version = PNG_IMAGE_VERSION;
-#ifdef _WIN32
-    const auto filename = std::filesystem::u8path(path);
-    const std::unique_ptr<FILE, decltype(&std::fclose)> file(_wfopen(filename.c_str(), L"rb"), &std::fclose);
-    if (!file) throw std::runtime_error("Could not open " + path);
-    const bool opened = png_image_begin_read_from_stdio(&info, file.get());
-#else
-    const bool opened = png_image_begin_read_from_file(&info, path.c_str());
-#endif
-    if (!opened) {
+    if (!png_image_begin_read_from_file(&info, path.c_str())) {
         throw std::runtime_error(path + ": " + info.message);
     }
-    if (info.width != info.height || info.width > 2048 || info.width < static_cast<unsigned>(processing_size) ||
-        info.width % processing_size != 0) {
+    if (!valid_png_size(info.width, info.height, processing_size)) {
         png_image_free(&info);
         throw std::runtime_error("Expected a square PNG of at most 2048 px, divisible by processing size");
     }
@@ -132,6 +180,12 @@ Image load_png(const std::string &path, int processing_size) {
         png_image_free(&info);
         throw std::runtime_error(path + ": " + error);
     }
+    return input;
+}
+#endif
+
+Image load_png(const std::string &path, int processing_size) {
+    auto input = decode_png(path, processing_size);
     if (processing_size == input.width) return input;
     Image output(processing_size, processing_size);
     const int factor = input.width / processing_size;
@@ -665,6 +719,9 @@ int navigate(const std::string &prefix, const std::string &resolution, const std
     try {
         const int size = std::stoi(resolution);
         if (size != 512 && size != 1024 && size != 2048) throw std::runtime_error("Unsupported processing size");
+#ifdef _WIN32
+        const ComApartment apartment;
+#endif
         Matcher matcher;
         if (file == "-") {
             std::string path;

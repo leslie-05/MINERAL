@@ -20,16 +20,14 @@ python -m mineral view
 
 ### Windows x64
 
-Install 64-bit Python 3.12, Git, CMake on PATH, and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload. Run these commands from the MINERAL folder in PowerShell. Setup compiles both matchers and uses vcpkg to build libpng. [Visual Studio installation](https://learn.microsoft.com/en-us/visualstudio/install/install-visual-studio) · [vcpkg setup](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started)
+Install 64-bit Python 3.12, CMake on PATH, and Visual Studio 2022 Build Tools with the **Desktop development with C++** workload and Windows SDK. Run these commands from the MINERAL folder in PowerShell. The native build works offline using the installed tools and the Windows PNG decoder. [Visual Studio installation](https://learn.microsoft.com/en-us/visualstudio/install/install-visual-studio)
 
 ```powershell
-git clone https://github.com/microsoft/vcpkg.git "$env:USERPROFILE\vcpkg"
-& "$env:USERPROFILE\vcpkg\bootstrap-vcpkg.bat"
 py -3.12 -m pip install -e .
-py -3.12 -m mineral setup --vcpkg-root "$env:USERPROFILE\vcpkg"
+py -3.12 -m mineral setup
 ```
 
-If you already have vcpkg, pass its folder to `--vcpkg-root` or set `VCPKG_ROOT`. On a fresh clone, copy the release archives into `assets/.release`, then run the following commands.
+If you have the Windows binaries, place `mineral_navigate.exe` and `mineral_match.dll` in `assets/.build` and skip the build command. If you copied the observations and banks directly, start with the demo. To restore from archives, copy them into `assets/.release` first.
 
 ```powershell
 py -3.12 -m mineral data download --subset --source both --cache assets/.release

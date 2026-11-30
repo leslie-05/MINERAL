@@ -15,5 +15,5 @@ jobs:
           python-version: "3.12"
           architecture: x64
       - run: python -m pip install -e '.[test]'
-      - run: python -m mineral setup --vcpkg-root "$env:VCPKG_INSTALLATION_ROOT"
+      - run: python -m mineral setup
       - run: python -m pytest -q

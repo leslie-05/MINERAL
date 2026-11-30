@@ -150,6 +150,8 @@ def test_native_matchers_with_unicode_paths(tmp_path):
                    np.zeros(1, dtype="u1"), np.zeros((1, 32), dtype="u1"))
     image = tmp_path/"月面 frame.png"
     write_png(image, np.full((512, 512), 128, dtype="u1"))
+    color_image = tmp_path/"月面 color.png"
+    write_png(color_image, np.full((1024, 1024, 3), 128, dtype="u1"))
     codes = np.zeros((1, 12), dtype="u1")
     with METHODS["orb"](banks,"MI",512) as orb:
         rows, distances, cells = orb.database.match(codes, [0])
@@ -159,9 +161,10 @@ def test_native_matchers_with_unicode_paths(tmp_path):
         assert result["pose"] is None
         assert result["metrics"]["lifetime_peak_rss_bytes"] > 0
     with METHODS["dense"](banks,"MI",512) as dense:
-        result = dense.step(image)
-        assert result["pose"] is None
-        assert result["metrics"]["peak_rss_bytes"] > 0
+        for frame in (image, color_image):
+            result = dense.step(frame)
+            assert result["pose"] is None
+            assert result["metrics"]["peak_rss_bytes"] > 0
 
 
 def test_dashboard_loads_without_socket(tmp_path):
