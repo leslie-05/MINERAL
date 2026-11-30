@@ -159,7 +159,7 @@ def build(args):
         build_pyramid(args.staging,sensor)
         paths = [args.staging/f"{sensor}.bin"]
         for ppd in LEVELS:
-            detail_build_intensity(args.staging,sensor,ppd)
+            build_detail(args.staging,sensor,ppd)
             name = sensor if ppd == PPD else f"{sensor}_{ppd}"
             path = args.staging/f"{name}.detail.bin"
             pack(path,ppd)
