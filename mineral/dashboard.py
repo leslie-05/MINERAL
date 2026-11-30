@@ -185,7 +185,9 @@ def handler(dataset, databases, replay, size):
                                 "variants": VARIANTS, "modes": MODES,
                                 "methods": list(METHODS), "processing_width": size,
                                 "trajectories": [{"source": source, "id": name, "frames": len(rows),
-                                                  "altitude": rows[0]["altitude_bin_km"]}
+                                                  "altitude": rows[0]["altitude_bin_km"],
+                                                  "start_latitude": rows[0]["lat"],
+                                                  "end_latitude": rows[-1]["lat"]}
                                                  for (source,name), rows in records.items() if rows]})
                 elif route.path == "/api/basemap":
                     sensor = args["source"]

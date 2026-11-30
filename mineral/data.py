@@ -22,7 +22,7 @@ from mineral.geometry import METRES_PER_DEGREE
 from mineral.imagery import PDS, inspect, overlap, products, raw_path, read_json, save_json
 from mineral.simulate import PRODUCT, VARIANTS, OUTPUT
 
-RELEASE = "v1.0.0"
+RELEASE = "v1.1.0"
 DARTS = "https://data.darts.isas.jaxa.jp/pub/pds3/"
 ASSET_INDEX = OUTPUT/"manifests/release_assets.json"
 
@@ -398,12 +398,20 @@ def main(argv=None):
     builder.add_argument("--database-root", type=Path, default=BANKS)
     builder.add_argument("--fresh", action="store_true")
     validator.add_argument("--dataset", type=Path, default=OUTPUT)
+    pack = sub.add_parser("package", help="Create checksum-pinned release archives")
+    pack.add_argument("--dataset",type=Path,default=OUTPUT)
+    pack.add_argument("--data-root",type=Path,default=ASSETS)
+    pack.add_argument("--output",type=Path,default=ASSETS/".release")
     args = parser.parse_args(argv)
     if hasattr(args, "workers") and args.workers < 1:
         parser.error("Worker count must be positive")
-    instruments = ("MI", "TC") if args.source == "both" else (args.source.upper(),)
+    source = getattr(args,"source","both")
+    instruments = ("MI", "TC") if source == "both" else (source.upper(),)
     try:
-        if args.action == "validate":
+        if args.action == "package":
+            from mineral.package_assets import package
+            package(args.dataset,BANKS,args.data_root,args.output,RELEASE)
+        elif args.action == "validate":
             validate(args, instruments)
         elif args.action == "build":
             build(args, instruments)

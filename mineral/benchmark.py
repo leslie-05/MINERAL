@@ -239,8 +239,12 @@ def main(argv=None):
     save_json(stamp, previous)
     names = args.trajectory
     if names is None:
-        from mineral.simulate import trajectory_specs, SEED
-        names = [spec["name"] for spec in trajectory_specs(SEED)]
+        manifest = args.dataset/"manifests/observations.json"
+        if manifest.is_file():
+            names = read_json(manifest)["trajectories"]
+        else:
+            from mineral.simulate import SEED, trajectory_specs
+            names = [spec["name"] for spec in trajectory_specs(SEED)]
     intended, jobs = set(), {}
     pending = list(names)
     finished = 0

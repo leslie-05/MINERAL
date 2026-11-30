@@ -1,6 +1,7 @@
 """Exercise release data integrity, geometry, admission and experiment pairing."""
 from argparse import Namespace
 from collections import Counter
+from csv import DictReader
 from hashlib import sha256
 import io
 import json
@@ -10,7 +11,7 @@ import tarfile
 import numpy as np
 import pytest
 
-from mineral.config import ASSETS, BANKS
+from mineral.config import ASSETS, BANKS, STUDY
 from mineral.dashboard import handler
 from mineral.data import enough_space, extract_asset, label_identity, validate_observations
 from mineral.navigation import Navigation
@@ -26,7 +27,12 @@ def test_trajectories_and_variants():
     first = list(propagate(specs[0], .7, 25))
     assert first == list(propagate(specs[0], .7, 25))
     assert all(b.time_s > a.time_s for a,b in zip(first,first[1:]))
-    assert any(b.lon < a.lon for a,b in zip(first,first[1:]))
+    tracks = [list(propagate(spec,.7,25)) for spec in specs]
+    for spec, track in zip(specs,tracks):
+        assert track[0].lat == pytest.approx(spec["start_latitude_deg"])
+        assert all(2 <= abs(frame.lat) < 9 for frame in track)
+    assert min(frame.lat for track in tracks for frame in track) < -7.8
+    assert max(frame.lat for track in tracks for frame in track) > 8
     image = np.random.default_rng(8).integers(1,256,(128,128),dtype="u1")
     variants = augment(image,15,90,2.,8)
     assert set(variants) == set(VARIANTS)
@@ -105,7 +111,7 @@ def test_disk_preflight_and_asset_extraction(tmp_path, monkeypatch):
 
 
 def test_benchmark_summary_keeps_rejections(tmp_path):
-    fields = {"id":"MI-observation","variant":"clahe","mode":"lost","source":"MI","trajectory":"120-inclined",
+    fields = {"id":"MI-observation","variant":"clahe","mode":"lost","source":"MI","trajectory":"120-north",
               "altitude_km":120,"top1":False,"top3":True,"top5":True,"total_ms":1,"cold_open_ms":0,
               "rss_sampled_mean_bytes":100,"rss_sampled_peak_bytes":110,"local_failed":False,
               "recovery_attempt":False,"recovery_success_1km":False}
@@ -180,3 +186,24 @@ def test_resumable_download_checks_sha256(tmp_path, monkeypatch):
     data.fetch("https://example.invalid/product.img", target, len(content), sha256(content).hexdigest())
     assert target.read_bytes() == content
     assert not partial.exists()
+
+
+
+def test_published_study_matches_both_hemispheres():
+    manifest = read_json(ASSETS/"manifests/observations.json")
+    assert set(manifest["trajectories"]) == {spec["name"] for spec in trajectory_specs(241128)}
+    observations = {row["id"]:row for row in manifest["observations"]}
+    assert {name.rsplit("-",1)[-1] for name in manifest["trajectories"]} == {"north","south"}
+    assert all(abs(row["lat"]) >= 2.49 for row in observations.values())
+    assert sum(row["lat"] > 0 for row in observations.values()) == 250
+    case_keys = set()
+    with (STUDY/"results.csv").open(newline="") as stream:
+        for result in DictReader(stream):
+            row = observations[result["id"]]
+            assert float(result["truth_lat"]) == row["lat"]
+            assert float(result["truth_lon"]) == row["lon"]
+            assert result["image"] == row["images"][result["variant"]]["path"]
+            key = (row["id"],result["variant"],result["mode"],result["algorithm"])
+            assert key not in case_keys
+            case_keys.add(key)
+    assert len(case_keys) == 6000

@@ -5,6 +5,8 @@ const colors = { truth:"#efbb78", dense:"#84dcc3", orb:"#a5b9ee", failed:"#f29d9
 const names = {MI:"Multiband Imager",TC:"Terrain Camera",original:"Original",motion_blur:"Motion blur",
   clahe:"CLAHE",lost:"Lost in space",tracking:"Trajectory tracking",dense:"Dense",orb:"ORB",both:"Compare both"};
 const degrees = a => a*Math.PI/180;
+const latitudeLabel = (value, precision=1) => Math.abs(value).toFixed(precision) + "°" +
+  (value > 0 ? "N" : value < 0 ? "S" : "");
 const wrap = a => ((a%360)+360)%360;
 const relative = (a,b) => wrap(a-b+180)-180;
 const option = (id, values, title = v => names[v] ?? v) => {
@@ -44,7 +46,10 @@ function trajectoryChoices() {
 }
 function chooseTrajectory() {
   const available = state.setup.trajectories.filter(t => t.source === $("source").value && t.altitude === +$("altitude").value);
-  option("trajectory",available.map(t=>t.id), v=> v.endsWith("inclined") ? "Inclined westbound" : "Equatorial eastbound");
+  option("trajectory",available.map(t=>t.id), id=>{
+    const track=available.find(item=>item.id===id);
+    return latitudeLabel(track.start_latitude)+" to "+latitudeLabel(track.end_latitude);
+  });
   const item = available.find(t=>t.id === $("trajectory").value);
   state.frames = item?.frames ?? 0;
   $("frame").max = Math.max(0,state.frames-1);
@@ -184,7 +189,7 @@ function render() {
   const entries=Object.entries(state.packets), current=entries[0]?.[1];
   if(!current) return;
   const {truth}=current;
-  $("coordinate").textContent=number(truth.lon,"° E",3)+"  /  "+number(truth.lat,"°",3);
+  $("coordinate").textContent=number(truth.lon,"° E",3)+"  /  "+latitudeLabel(truth.lat,3);
   $("frame-name").textContent=truth.id;
   const w=state.setup.processing_width;
   $("views").replaceChildren(imageView("Observation","/api/image?"+new URLSearchParams(params(entries[0][0])),

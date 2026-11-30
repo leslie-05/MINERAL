@@ -23,7 +23,8 @@ OUTPUT = ASSETS
 SEED = 241128
 MIN_SOURCE_COVERAGE = .995
 # Named longitude sectors span highlands, maria, basin rims and the prime meridian.
-NODES = ((0, 132), (67, 215), (310, 175), (48, 253), (104, 348))
+START_LONGITUDES = ((0, 132), (67, 215), (310, 175), (48, 253), (104, 348))
+START_LATITUDES = ((-7.5, 3.0), (-4.5, 7.5), (-2.5, 5.0), (-6.0, 2.5), (-3.5, 6.5))
 
 
 MU_M3_S2 = 4.902800066e12
@@ -51,7 +52,6 @@ def propagate(spec, overlap_fraction=.7, short_frames=None):
     motion = math.sqrt(MU_M3_S2/a**3)
     inc = math.radians(spec["inclination_deg"])
     direction = spec["direction"]
-    # Start a fixed short arc before the ascending node for both modes.
     anomaly = spec.get("initial_anomaly_rad", -.012)
     start = anomaly
     def clock(f):
@@ -80,13 +80,22 @@ def checksum(path):
 
 def trajectory_specs(seed):
     rng = np.random.default_rng(seed)
-    for altitude, nodes in zip(ALTITUDES_KM, NODES):
-        for i, node in enumerate(nodes):
-            yield {"name": f"{altitude:03d}-{'inclined' if i else 'equatorial'}",
-                   "bin": altitude, "perilune_km": altitude, "apolune_km": altitude,
-                   "inclination_deg": 12 if i else 0, "direction": -1 if i else 1,
-                   "node_deg": node + float(rng.uniform(-.4, .4)),
-                   "stress": False}
+    for altitude, longitudes, latitudes in zip(ALTITUDES_KM, START_LONGITUDES, START_LATITUDES):
+        for hemisphere, (lon, lat) in zip(("south", "north"), zip(longitudes, latitudes)):
+            direction = 1 if hemisphere == "south" else -1
+            inclination = math.radians(18)
+            anomaly = math.asin(math.sin(math.radians(lat))/math.sin(inclination))
+            if hemisphere == "south":
+                anomaly = math.pi-anomaly
+            else:
+                anomaly += 2*math.pi
+            offset = math.atan2(direction*math.cos(inclination)*math.sin(anomaly),math.cos(anomaly))
+            yield {"name":f"{altitude:03d}-{hemisphere}", "bin":altitude,
+                   "perilune_km":altitude, "apolune_km":altitude,
+                   "inclination_deg":18, "direction":direction,
+                   "node_deg":lon + float(rng.uniform(-.4,.4)) - math.degrees(offset),
+                   "initial_anomaly_rad":anomaly,
+                   "start_latitude_deg":lat, "stress":False}
 
 
 def blur_kernel(length, angle):
@@ -119,26 +128,20 @@ def choose_arc(spec, atlases, frames, overlap):
     axis = np.linspace(0, CAMERA_RESOLUTION-1, 129)
     axes = np.ogrid[:CAMERA_RESOLUTION,:CAMERA_RESOLUTION]
     shifts = (0, 2, -2, 5, -5, 10, -10, *[d for x in range(15, 181, 5) for d in (x, -x)])
-    alternatives = [
-        {**spec, "inclination_deg": 2, "initial_anomaly_rad": phase,
-         "node_deg": spec["node_deg"]-math.degrees(phase)}
-        for phase in (math.pi/2, -math.pi/2)
-    ] if spec["inclination_deg"] == 0 else []
-    for base in (spec, *alternatives):
-        for shift in shifts:
-            trial = {**base, "node_deg": base["node_deg"]+shift}
-            plan = list(islice(propagate(trial, overlap), frames))
-            if len(plan) != frames:
-                continue
-            good = True
-            for frame in plan:
-                lon, lat = ray_geography(axis[None,:], axis[:,None], frame.lon, frame.lat, frame.altitude_km)
-                if any(atlas.sample_with_coverage(lon, lat)[1] < MIN_SOURCE_COVERAGE
-                       for atlas in atlases.values()):
-                    good = False
-                    break
-            if not good:
-                continue
+    for shift in shifts:
+        trial = {**spec, "node_deg":spec["node_deg"]+shift}
+        plan = list(islice(propagate(trial, overlap), frames))
+        if len(plan) != frames:
+            continue
+        if any(abs(lat) > 10 for frame in plan
+               for _,lat in footprint(frame.lon,frame.lat,frame.altitude_km)):
+            continue
+        for frame in plan:
+            lon, lat = ray_geography(axis[None,:], axis[:,None], frame.lon, frame.lat, frame.altitude_km)
+            if any(atlas.sample_with_coverage(lon, lat)[1] < MIN_SOURCE_COVERAGE
+                   for atlas in atlases.values()):
+                break
+        else:
             for frame in plan:
                 lon, lat = ray_geography(axes[1], axes[0], frame.lon, frame.lat, frame.altitude_km)
                 if any(atlas.sample_with_coverage(lon, lat)[1] < MIN_SOURCE_COVERAGE

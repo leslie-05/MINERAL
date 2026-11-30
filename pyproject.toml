@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mineral-lunar-navigation"
-version = "1.0.0"
+version = "1.1.0"
 description = "CPU lunar optical navigation with Kaguya imagery"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -95,27 +95,30 @@ def disk_plot(out):
     return records
 
 
-def paths_plot(out, tracking, name):
-    fig, axes = plt.subplots(1,2,figsize=(10,3.6),sharey=True)
-    for ax,source in zip(axes,("MI","TC")):
-        source_rows = tracking[tracking.source.eq(source)].sort_values("frame")
-        base = source_rows[source_rows.algorithm.eq("dense")]
-        if base.empty:
-            continue
-        origin = base.truth_lon.iloc[0]
-        ax.plot(base.frame,delta_lon(base.truth_lon,origin),color="#d6e4ed",label="Truth",lw=2.2)
-        for method,color in PALETTE.items():
-            rows = source_rows[source_rows.algorithm.eq(method)]
-            ax.plot(rows.frame,delta_lon(rows.estimate_lon,origin),".-", ms=3.5,
-                    color=color,label=method.upper())
-            failed = rows[rows.estimate_lon.isna()]
-            ax.scatter(failed.frame,delta_lon(failed.truth_lon,origin),marker="x",color=color,s=22)
-        ax.set_title(source)
-        ax.set_xlabel("Frame")
-        ax.grid(alpha=.5)
-    axes[0].set_ylabel("Longitude relative to start (°)")
-    axes[1].legend()
-    fig.suptitle(f"{name} · open crosses at missed truth frames")
+def paths_plot(out, tracking):
+    tracks = sorted(tracking.trajectory.unique())
+    fig, axes = plt.subplots(len(tracks),2,figsize=(10,3.0*len(tracks)), squeeze=False)
+    for name, row_axes in zip(tracks,axes):
+        for ax,source in zip(row_axes,("MI","TC")):
+            cohort = tracking[tracking.source.eq(source) & tracking.trajectory.eq(name)].sort_values("frame")
+            base = cohort[cohort.algorithm.eq("dense")]
+            if base.empty:
+                continue
+            origin = base.truth_lon.iloc[0]
+            ax.plot(delta_lon(base.truth_lon,origin),base.truth_lat,color="#edf4f9",label="Truth",lw=2.4)
+            for method,color in PALETTE.items():
+                rows = cohort[cohort.algorithm.eq(method)]
+                ax.plot(delta_lon(rows.estimate_lon,origin),rows.estimate_lat,".-",ms=3,
+                        color=color,label=method.upper())
+                failed = rows[rows.estimate_lat.isna()]
+                ax.scatter(delta_lon(failed.truth_lon,origin),failed.truth_lat,marker="x",color=color,s=20)
+            ax.set_title(f"{source} · {name}")
+            ax.set_xlabel("Longitude relative to start (°)")
+            ax.set_ylabel("Latitude (°)")
+            ax.xaxis.set_major_locator(matplotlib.ticker.MaxNLocator(5))
+            ax.grid(alpha=.45)
+    axes[0,1].legend()
+    fig.suptitle("Tracked positions and simulated ground tracks · crosses denote rejections")
     save(fig,out/"trajectory-estimates.png")
 
 
@@ -184,8 +187,10 @@ def generate(benchmark, tracking_results, output, threshold_km=1):
         raise ValueError("Threshold must be finite and positive")
     df = paired(benchmark,threshold_km)
     if tracking_results is None:
-        tracking = df[df["mode"].eq("tracking") & df.trajectory.eq("040-equatorial")
+        tracking = df[df["mode"].eq("tracking") & df.altitude_km.eq(120)
                       & df.variant.eq("original")]
+        if tracking.empty:
+            tracking = df[df["mode"].eq("tracking") & df.variant.eq("original")]
     else:
         tracking = paired(tracking_results,threshold_km)
     if df.empty or tracking.empty:
@@ -227,15 +232,22 @@ def generate(benchmark, tracking_results, output, threshold_km=1):
     save(fig,output/"stage-memory.png")
 
     fig, ax = plt.subplots(figsize=(10.6,2.6))
-    for altitude in sorted(df.altitude_km.unique()):
+    for color_index, altitude in enumerate(sorted(df.altitude_km.unique())):
         selected = df[df.altitude_km.eq(altitude)].drop_duplicates(["trajectory","frame"])
-        ax.scatter(selected.truth_lon,selected.truth_lat,s=11,label=f"{int(altitude)} km")
+        for index, (_, track) in enumerate(selected.groupby("trajectory")):
+            ordered = track.sort_values("frame")
+            lon = ordered.truth_lon.to_numpy()
+            breaks = np.flatnonzero(np.abs(np.diff(lon))>180)+1
+            ax.plot(np.insert(lon,breaks,np.nan),np.insert(ordered.truth_lat.to_numpy(),breaks,np.nan),
+                    "o-",ms=2.8,lw=1.2,
+                    label=f"{int(altitude)} km" if index == 0 else None,
+                    color=f"C{color_index}")
     moon = cv2.imread(str(ASSETS/"basemap/MI.png"),cv2.IMREAD_GRAYSCALE)
     ax.imshow(moon,cmap="gray",extent=[0,360,-10,10],aspect="auto",alpha=.64)
     ax.set(xlim=(0,360),ylim=(-10,10),xlabel="East longitude (°)",ylabel="Latitude (°)",
-           title="Kaguya equatorial reference and benchmark trajectories")
+           title="Kaguya reference corridor and north–south benchmark coverage")
     ax.set_xticks(range(0,361,60))
-    ax.legend(loc="upper center",ncol=5,fontsize=9)
+    ax.legend(loc="upper center",bbox_to_anchor=(.5,-.36),ncol=5,fontsize=9)
     save(fig,output/"coverage-overview.png")
 
     track_groups = []
@@ -253,9 +265,10 @@ def generate(benchmark, tracking_results, output, threshold_km=1):
                              "reacquisitions_within_1km":int(group.recovery_success_1km.sum())})
     pd.DataFrame(track_groups).to_csv(output/"trajectory_metrics.csv",index=False)
     disk = disk_plot(output)
-    paths_plot(output,tracking,tracking.trajectory.iloc[0])
+    paths_plot(output,tracking)
     examples(output,benchmark,df,threshold_km)
-    stats = {"paired_cases":len(df)//2,"threshold_km":threshold_km,"algorithms":{},"disk":disk}
+    stats = {"paired_cases":len(df)//2,"threshold_km":threshold_km,"algorithms":{},"disk":disk,
+             "latitude_span_deg":[float(df.truth_lat.min()),float(df.truth_lat.max())]}
     for method, rows in df.groupby("algorithm"):
         error = rows.surface_error_km.dropna()
         track = tracking[tracking.algorithm.eq(method)]

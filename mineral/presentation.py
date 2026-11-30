@@ -100,6 +100,7 @@ def content(stats):
     cases = stats["paired_cases"]
     km = stats["threshold_km"]
     threshold = f"{km:g} km" if km >= 1 else f"{km*1000:g} m"
+    south,north = stats["latitude_span_deg"]
     return [
         ("MINERAL: Lunar Optical Navigation",
          ["CPU localization with simulated Kaguya observations"],
@@ -125,7 +126,7 @@ def content(stats):
          "Desktop RSS includes native allocations and pages resident at sampling time. Energy and target-CPU throughput were not measured.",
          FIG/"database-components.png", None),
         ("Navigation Simulation",
-         ["Circular, two-body lunar orbits with body rotation and 70% nominal along-track overlap.",
+         ["Inclined circular arcs with starting latitudes in both hemispheres and 70% nominal overlap.",
           "North-up spherical nadir camera with 2,048 pixels, 70 mm focal length and 5.5 µm pitch.",
           "Ground truth records pose, footprint, time and source support for each frame."],
          "The model uses a spherical Moon and body-fixed longitudes. It omits local terrain height, jitter and radiative rendering.",
@@ -192,7 +193,7 @@ def content(stats):
          "The tracker uses the last accepted estimate and a fixed neighbour policy. An uncertainty- or velocity-based propagator is future work.",
          FIG/"trajectory-estimates.png", None),
         ("Experimental Design",
-         ["500 simulated observations from 10 trajectories across 40, 80, 120, 160 and 200 km.",
+         [f"Ten arcs at five altitudes span {abs(south):.2f}°S to {north:.2f}°N across 500 simulated observations.",
           "Each observation has original, blurred and CLAHE variants and two navigation modes.",
           f"The plotted comparison includes {cases:,} paired navigation cases at 1,024-pixel processing width."],
          f"A paired case is an observation, variant and mode evaluated by both engines. The {threshold} threshold uses a wrap-safe lunar great-circle distance.",

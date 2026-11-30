@@ -46,7 +46,7 @@ Visual assets are in `study/figures/database-components.png`.
 
 ## 5. Navigation Simulation
 
-- Circular, two-body lunar orbits with body rotation and 70% nominal along-track overlap.
+- Inclined circular arcs with starting latitudes in both hemispheres and 70% nominal overlap.
 - North-up spherical nadir camera with 2,048 pixels, 70 mm focal length and 5.5 µm pitch.
 - Ground truth records pose, footprint, time and source support for each frame.
 
@@ -94,8 +94,8 @@ Diagram stages
 
 ## 9. Why Dense Matching?
 
-- Dense fixed 3,000/3,000 cases within 1 km. ORB fixed 2,366/3,000.
-- Among accepted fixes, median errors were 13.1 m dense and 4.0 m ORB.
+- Dense fixed 3,000/3,000 cases within 1 km. ORB fixed 2,421/3,000.
+- Among accepted fixes, median errors were 12.1 m dense and 3.9 m ORB.
 - Accepted-fix error and the rejection count describe different parts of the outcome.
 
 Visual assets are in `study/figures/match-examples.png`.
@@ -163,7 +163,7 @@ Visual assets are in `study/figures/trajectory-estimates.png`.
 
 ## 15. Experimental Design
 
-- 500 simulated observations from 10 trajectories across 40, 80, 120, 160 and 200 km.
+- Ten arcs at five altitudes span 7.93°S to 8.65°N across 500 simulated observations.
 - Each observation has original, blurred and CLAHE variants and two navigation modes.
 - The plotted comparison includes 3,000 paired navigation cases at 1,024-pixel processing width.
 
@@ -177,8 +177,8 @@ Diagram stages
 
 ## 16. Localization Accuracy
 
-- Top-1 centre panel retrieval was 94.7% dense and 51.2% ORB.
-- Within 100 m: 99.9% dense and 78.9% ORB.
+- Top-1 centre panel retrieval was 100.0% dense and 81.9% ORB.
+- Within 100 m: 100.0% dense and 80.7% ORB.
 - Panel boundaries can change the centre-panel class even when the coordinate error is small.
 
 Visual assets are in `study/figures/localization.png`.
