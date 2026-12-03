@@ -1,5 +1,6 @@
 """Run both CPU matchers on the included Kaguya demonstration frames."""
 import argparse
+from pathlib import Path
 
 from mineral.config import ASSETS
 from mineral.navigation import DATABASES, MODES, Navigation
@@ -19,11 +20,14 @@ def main(argv=None):
     p.add_argument("--frames", type=int, default=1)
     p.add_argument("--trajectory", default="120-south")
     p.add_argument("--method", choices=[*METHODS, "both"], default="both")
+    p.add_argument("--dataset", type=Path, default=OUTPUT)
+    p.add_argument("--databases", type=Path, default=DATABASES)
     args = p.parse_args(argv)
     if args.frames < 1:
         p.error("Frame count must be positive")
-    path = OUTPUT/"trajectories"/f"{args.trajectory}.json"
-    if not path.resolve().is_relative_to(OUTPUT/"trajectories"):
+    root = args.dataset.resolve()
+    path = root/"trajectories"/f"{args.trajectory}.json"
+    if not path.resolve().is_relative_to(root/"trajectories"):
         p.error("Invalid trajectory name")
     records = [row for row in read_json(path)["observations"] if row["instrument"] == args.source][:args.frames]
     if len(records) != args.frames:
@@ -31,11 +35,11 @@ def main(argv=None):
     reference = reference_sensor(args.source, args.reference)
     print(f"Observations {args.source} | reference bank {reference}", flush=True)
     for name in METHODS if args.method == "both" else (args.method,):
-        with METHODS[name](DATABASES,reference,1024) as engine:
+        with METHODS[name](args.databases,reference,1024) as engine:
             nav = Navigation(engine,args.mode)
             for row in records:
-                path = OUTPUT/row["images"][args.variant]["path"]
-                if args.frames == 1 and not path.is_file() and args.trajectory == "120-south":
+                path = root/row["images"][args.variant]["path"]
+                if root == OUTPUT and args.frames == 1 and not path.is_file() and args.trajectory == "120-south":
                     path = ASSETS/"samples"/f"{args.source}-{args.variant}.png"
                 result = nav.step(path)
                 pose = result["pose"]

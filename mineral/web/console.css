@@ -71,7 +71,7 @@ h1 {font-family:var(--display);font-size:30px;letter-spacing:.17em;line-height:1
   box-shadow:0 8px 24px #04070b70,inset 0 0 0 3px #0e151c;
 }
 .controls {
-  display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:11px;
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;
   margin-bottom:14px;padding:14px 15px;
 }
 label {display:grid;gap:6px;color:var(--muted);font-size:12px;font-weight:600}
@@ -82,6 +82,8 @@ select,button {
 }
 select {min-width:0;width:100%}
 button {cursor:pointer}
+button:disabled {opacity:.45;cursor:default}
+#run {align-self:end;color:var(--amber);border-color:var(--copper)}
 button:hover,select:hover {border-color:var(--amber);background:linear-gradient(#343538,#222731)}
 :focus-visible {outline:2px solid var(--teal);outline-offset:2px}
 .grid {display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:15px;align-items:start}
@@ -99,11 +101,23 @@ h2 {font-family:var(--display);font-size:19px;font-weight:600;letter-spacing:.02
 }
 .map-wrap {background:#101d2a;position:relative;overflow:hidden}
 canvas {display:block;width:100%;height:auto}
+#moon,#strip {cursor:grab;touch-action:none}
+#moon:active,#strip:active {cursor:grabbing}
+.map-controls {display:flex;gap:4px;margin-left:auto}
+.map-controls button {font:11px var(--mono);min-height:28px;padding:4px 7px}
+#zoom-in,#zoom-out {min-width:27px;font-size:14px}
 #strip {border-block:1px solid #5e4b38;background:#171d23}
 .map-key {display:flex;gap:16px;flex-wrap:wrap;padding:10px 15px 5px;font:11px var(--mono)}
 .map-key span::before {
-  content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:currentColor;
+  content:"";display:inline-block;box-sizing:border-box;width:8px;height:8px;margin-right:7px;
 }
+.map-key .truth::before {
+  background:linear-gradient(currentColor,currentColor) center/2px 100% no-repeat,
+    linear-gradient(currentColor,currentColor) center/100% 2px no-repeat;
+}
+.map-key .dense::before {border:1.5px solid currentColor;border-radius:50%}
+.map-key .orb::before {border:1.5px solid currentColor;transform:rotate(45deg)}
+.map-key .failed::before {border-radius:50%;background:currentColor}
 .truth {color:var(--amber)}
 .dense {color:var(--teal)}
 .orb {color:var(--blue)}
@@ -122,6 +136,7 @@ figure div::after {
 figure img,figure canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 figure span {color:var(--muted);font-size:11px;text-align:center;padding:8px}
 figcaption {margin-top:7px;font:10.5px var(--mono);color:var(--muted)}
+figcaption small {display:block;margin-top:4px;font-size:10px;color:var(--amber)}
 .telemetry {padding:0 12px 12px}
 .telemetry table {
   width:100%;border-collapse:collapse;font:11px var(--mono);
@@ -139,8 +154,10 @@ th.dense,th.orb {border-bottom:1px solid currentColor}
 .speed {width:71px}
 input[type=range] {width:100%;accent-color:var(--amber);margin:0}
 .error {color:var(--red);margin-bottom:20px}
+@media(min-width:1120px) {
+  .controls {grid-template-columns:1.05fr 1.05fr .65fr 1.65fr .85fr .85fr .9fr 1fr auto}
+}
 @media(max-width:860px) {
-  .controls {grid-template-columns:repeat(3,minmax(0,1fr))}
   .grid {grid-template-columns:1fr}
 }
 @media(max-width:440px) {
@@ -153,4 +170,5 @@ input[type=range] {width:100%;accent-color:var(--amber);margin:0}
   .controls {grid-template-columns:repeat(2,minmax(0,1fr))}
   .playback {gap:8px}
   .grid section header {padding-inline:10px}
+  .map-panel header {flex-wrap:wrap}
 }

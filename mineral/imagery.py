@@ -45,15 +45,19 @@ def product_joins(before, after):
     return (before != after) & (before != 0) & (after != 0)
 
 
-def _balance_vertical_joins(image,owners,correction,width,sigma,strip,limit,min_rows,min_strip):
+def _balance_vertical_joins(image,owners,correction,width,sigma,strip,limit,min_rows,min_strip,
+                            measurement_gap,previous_width):
     changes = product_joins(owners[:,:-1],owners[:,1:])
     kernel = (1,2*round(3*sigma)+1)
     for col in np.flatnonzero(changes.sum(axis=0) >= min_rows) + 1:
         # Compare nearby strips of the two products along the join. Restrict
         # the samples to the product IDs that actually meet on each row.
-        band = min(strip,col,image.shape[1]-col)
+        band = min(strip,col-measurement_gap,image.shape[1]-col-measurement_gap)
+        if band < min_strip:
+            continue
         left_id,right_id = owners[:,col-1],owners[:,col]
-        left,right = slice(col-band,col),slice(col,col+band)
+        left = slice(col-measurement_gap-band,col-measurement_gap)
+        right = slice(col+measurement_gap,col+measurement_gap+band)
         left_valid = owners[:,left] == left_id[:,None]
         right_valid = owners[:,right] == right_id[:,None]
         left_count,right_count = left_valid.sum(axis=1),right_valid.sum(axis=1)
@@ -74,18 +78,31 @@ def _balance_vertical_joins(image,owners,correction,width,sigma,strip,limit,min_
             (left_id,max(0,col-width),col,1),
             (right_id,col,min(image.shape[1],col+width),-1),
         ):
-            distance = np.abs(np.arange(start,end)-col+.5)/width
+            distances = np.abs(np.arange(start,end)-col+.5)
+            distance = distances/width
             taper = (1-distance)**2*(1+2*distance)
+            if previous_width:
+                previous = np.minimum(1, distances/previous_width)
+                taper -= (1-previous)**2*(1+2*previous)
             same_product = owners[:,start:end] == product[:,None]
             correction[:,start:end] += sign*bias[:,None]*taper*same_product
 
 
-def balance_product_joins(image,owners,*,width=MI_BLEND_WIDTH,sigma=48,strip=16,
-                          limit=MI_MAX_JOIN_DIFFERENCE,min_rows=8,min_strip=4):
-    """Remove local brightness steps conservatively without filling gaps."""
+def smooth_join_offsets(image,owners,*,width=MI_BLEND_WIDTH,sigma=48,strip=16,
+                        limit=MI_MAX_JOIN_DIFFERENCE,min_rows=8,min_strip=4,
+                        measurement_gap=0,previous_width=0):
+    """Estimate tapered brightness corrections at product joins."""
     correction = np.zeros(image.shape,"f4")
-    _balance_vertical_joins(image,owners,correction,width,sigma,strip,limit,min_rows,min_strip)
-    _balance_vertical_joins(image.T,owners.T,correction.T,width,sigma,strip,limit,min_rows,min_strip)
+    _balance_vertical_joins(image,owners,correction,width,sigma,strip,limit,min_rows,min_strip,
+                            measurement_gap,previous_width)
+    _balance_vertical_joins(image.T,owners.T,correction.T,width,sigma,strip,limit,min_rows,min_strip,
+                            measurement_gap,previous_width)
+    return correction
+
+
+def balance_product_joins(image,owners,**settings):
+    """Remove local brightness steps conservatively without filling gaps."""
+    correction = smooth_join_offsets(image,owners,**settings)
     return np.where(owners,np.clip(np.rint(image+correction),1,255),0).astype("u1")
 
 
@@ -309,10 +326,16 @@ def write_tile(root, sensor, lon, lat, source):
 
 class Atlas:
     """Strip reads from prepared tiles. Missing files return zero-valued invalid pixels."""
-    def __init__(self, root, sensor, lazy=False, revision=None):
+    def __init__(self, root, sensor, lazy=False, revision=None, balance_root=None):
         self.root, self.sensor = root, sensor
         self.revision = imagery_revision(sensor) if revision is None else revision
         self.source = SourceMosaic(root,sensor,self.revision) if lazy else None
+        self.balance = None
+        if balance_root is not None:
+            from mineral.panel_balance import BrightnessBalance
+            self.balance = BrightnessBalance(balance_root, sensor)
+            if self.balance.input_revision != self.revision:
+                raise ValueError("Brightness calibration and prepared panels use different revisions")
         self.n = WORKING_PIXELS_PER_DEGREE[sensor]
         self.provenance = set()
 
@@ -324,7 +347,7 @@ class Atlas:
     def window(self, left, top, width, height, guard=False):
         n = self.n
         image = np.zeros((height, width), "u1")
-        owner = np.zeros(image.shape, "u2") if guard else None
+        owner = np.zeros(image.shape, "u2") if guard or self.balance else None
         codes = {}
         for row in range(top//n, (top+height-1)//n+1):
             lat = 9-row
@@ -344,12 +367,18 @@ class Atlas:
                 with rasterio.open(path) as src:
                     image[sy,sx] = src.read(1,window=window)
                     ids = self.product_ids(path)
-                    if guard:
+                    product_ids = src.read(3,window=window)
+                    if self.balance:
+                        lut = np.array([0, *(self.balance.products[name] for name in ids)], "u2")
+                        owner[sy,sx] = lut[product_ids]
+                    elif guard:
                         lut = np.array([0]+[codes.setdefault(name,len(codes)+1) for name in ids], "u2")
-                        owner[sy,sx] = lut[src.read(3,window=window)]
-                    else:
-                        used = np.unique(src.read(3,window=window))
+                        owner[sy,sx] = lut[product_ids]
+                    if not guard:
+                        used = np.unique(product_ids)
                         self.provenance.update(ids[i-1] for i in used if i)
+        if self.balance:
+            self.balance.apply(image, owner, left, top)
         valid = image != 0
         if guard:
             valid[:,1:] &= (owner[:,1:] == owner[:,:-1])

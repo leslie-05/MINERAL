@@ -15,9 +15,12 @@ from mineral.imagery import read_gray
 from mineral.navigation import ALL_PANELS, ResourceTrace, score_cells
 
 
-def verify(database, rows, distances, cells, xy, scores, size):
+def verify(database, rows, distances, cells, xy, scores, size, trace=None):
     """Fit a local north-up similarity, then verify it in spherical camera pixels."""
     candidates = []
+    fits = {}
+    if trace is not None:
+        trace.pop("verification", None)
     for vote in scores[:18]:
         cell = vote["cell"]
         if vote["matches"] < 4:
@@ -65,10 +68,14 @@ def verify(database, rows, distances, cells, xy, scores, size):
             pose["panel"] = panel_id(pose["lon"], pose["lat"])
             candidates.append((int(stable.sum()), float(np.median(error[stable])),
                                pose, matches[stable], geo[stable]))
+            if trace is not None:
+                fits[id(pose)] = (matches, inliers, stable, vote["cell"])
     candidates.sort(key=lambda item: (-item[0], item[1]))
     if not candidates:
         return None, [], [], None, None
     votes, _, pose, source, reference = candidates[0]
+    if trace is not None:
+        trace["verification"] = fits[id(pose)]
     runner = next((item[0] for item in candidates[1:]
                    if abs(delta_lon(item[2]["lon"], pose["lon"])) > .2
                    or abs(item[2]["lat"]-pose["lat"]) > .2), 0)
@@ -87,38 +94,42 @@ class Orb(AbstractContextManager):
     def __exit__(self, *exc):
         return False
 
-    def step(self, image, prior=None):
-        trace = ResourceTrace()
+    def step(self, image, prior=None, *, trace=None):
+        resources = ResourceTrace()
         start = perf_counter()
         comparisons = 0
         try:
-            with trace.stage("load"):
+            with resources.stage("load"):
                 pixels = read_gray(image)
                 if pixels is None:
                     raise ValueError(f"Could not decode {image}")
-            with trace.stage("preprocessing"):
-                pixels = enhance(prepare(pixels, self.size))
-            with trace.stage("features"):
+            with resources.stage("preprocessing"):
+                binned = prepare(pixels, self.size)
+                pixels = enhance(binned)
+            with resources.stage("features"):
                 xy, binary, _ = orb_features(pixels)
                 codes = compress(binary, self.database.bits)
             local = local_panels(*prior) if prior is not None else ()
             panels = local or ALL_PANELS
             method = "local" if local else "global"
             while True:
-                with trace.stage("matching"):
+                with resources.stage("matching"):
                     rows, distances, cells, examined = self.database.match_counted(codes, panels)
                     comparisons += examined
-                with trace.stage("panel"):
+                with resources.stage("panel"):
                     scores = score_cells(rows, distances, cells, self.database.bits)
                     leading = list(dict.fromkeys(s["panel"] for s in scores))
-                with trace.stage("pose"):
+                with resources.stage("pose"):
                     pose, points, geography, confidence, margin = verify(
-                        self.database, rows, distances, cells, xy, scores, self.size)
+                        self.database, rows, distances, cells, xy, scores, self.size, trace)
+                if trace is not None:
+                    trace.update(binned=binned, enhanced=pixels, keypoints=xy, codes=codes,
+                                 descriptors=binary, rows=rows, distances=distances, cell_votes=scores)
                 if pose or method != "local":
                     break
                 panels, method = ALL_PANELS, "reacquisition"
         finally:
-            metrics = trace.finish((perf_counter()-start)*1000)
+            metrics = resources.finish((perf_counter()-start)*1000)
         return {"status": "successful" if pose else "rejected", "pose": pose,
                 "method": method, "local_failed": method == "reacquisition", "previous": prior,
                 "searched": list(panels), "panel_ranking": leading,

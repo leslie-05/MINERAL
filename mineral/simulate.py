@@ -1,4 +1,4 @@
-"""Render the ten paired MINERAL trajectory arcs and their aligned variants."""
+"""Render paired MINERAL observations from the Kaguya source imagery."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
@@ -20,6 +20,7 @@ SOURCES = ("MI", "TC")
 PRODUCT = {"MI": "sln-l-mi-5-map-v3.0", "TC": "sln-l-tc-5-ortho-map-v2.0"}
 VARIANTS = ("original", "motion_blur", "clahe")
 OUTPUT = ASSETS
+FIELD_TESTS = ASSETS/"field-tests"
 SEED = 241128
 MIN_SOURCE_COVERAGE = .995
 # Named longitude sectors span highlands, maria, basin rims and the prime meridian.
@@ -98,6 +99,23 @@ def trajectory_specs(seed):
                    "start_latitude_deg":lat, "stress":False}
 
 
+def field_test_specs():
+    """Additional global snapshots and short overlapping arcs at three latitude bands."""
+    for region, arc, snapshots in (
+        ("south", (178, -8.7), ((352, -9.55), (92, -6.3), (225, -7.4))),
+        ("equatorial", (304, -.55), ((18, -1.45), (132, .05), (251, 1.8))),
+        ("north", (78, 6.8), ((347, 9.55), (156, 7.4), (276, 6.2))),
+    ):
+        lon, lat = arc
+        inclination = math.radians(38)
+        anomaly = math.asin(math.sin(math.radians(lat))/math.sin(inclination))
+        offset = math.atan2(math.cos(inclination)*math.sin(anomaly), math.cos(anomaly))
+        yield region, {"name": f"field-{region}-arc", "bin":120, "perilune_km":120,
+                       "apolune_km":120, "inclination_deg":38, "direction":1,
+                       "node_deg":lon-math.degrees(offset), "initial_anomaly_rad":anomaly,
+                       "start_latitude_deg":lat, "stress":False}, snapshots
+
+
 def blur_kernel(length, angle):
     if length < 1 or length % 2 != 1 or not math.isfinite(angle):
         raise ValueError("Motion blur requires a positive odd length and a finite angle")
@@ -168,11 +186,20 @@ def build_trajectory(spec, root, output, settings, frozen):
                     row["source_coverage_fraction"] = 1.0
                 save_json(stamp, existing)
             return existing
-    atlases = {s: Atlas(root, s, lazy=True) for s in SOURCES}
+    balance_root = settings.get("balance_root")
+    atlases = {s: Atlas(root, s, lazy=not balance_root, balance_root=balance_root) for s in SOURCES}
     selected = frozen or choose_arc(spec, atlases, settings["frames"], settings["overlap"])
+    frames = islice(propagate(selected, settings["overlap"]), settings["frames"])
+    records = render_frames(frames, atlases, output, settings)
+    document = {"initial_conditions": selected, "settings": settings, "observations": records}
+    save_json(stamp, document)
+    return document
+
+
+def render_frames(frames, atlases, output, settings, *, variants=VARIANTS):
     axes = np.ogrid[:CAMERA_RESOLUTION,:CAMERA_RESOLUTION]
     records = []
-    for frame in islice(propagate(selected, settings["overlap"]), settings["frames"]):
+    for frame in frames:
         corners = footprint(frame.lon, frame.lat, frame.altitude_km)
         if any(abs(lat) > 10 for _, lat in corners):
             raise ValueError(f"{frame.id} leaves the mapped corridor")
@@ -181,12 +208,12 @@ def build_trajectory(spec, root, output, settings, frozen):
             clean, coverage = atlas.sample_with_coverage(lon, lat)
             if coverage < MIN_SOURCE_COVERAGE:
                 raise ValueError(f"Source gap in {sensor}/{frame.id} at full camera resolution")
-            variants = augment(clean, settings["blur_length"], settings["blur_angle_deg"],
-                               settings["clahe_clip"], settings["clahe_grid"])
+            treated = augment(clean, settings["blur_length"], settings["blur_angle_deg"],
+                              settings["clahe_clip"], settings["clahe_grid"])
             images = {}
-            for variant, array in variants.items():
+            for variant in variants:
                 path = Path("observations") / variant / sensor / f"{frame.id}.png"
-                write_png(output/path, array)
+                write_png(output/path, treated[variant])
                 images[variant] = {"path": path.as_posix(), "bytes": (output/path).stat().st_size,
                                    "sha256": checksum(output/path)}
             source_grid = METRES_PER_DEGREE/atlas.n
@@ -199,25 +226,70 @@ def build_trajectory(spec, root, output, settings, frozen):
                             "footprint": corners, "gsd_m": gsd_m(frame.altitude_km),
                             "source_grid_m": source_grid, "native_source_equatorial_m": native_gsd,
                             "effective_sampling_floor_m": max(source_grid, native_gsd, gsd_m(frame.altitude_km)),
-                            "imagery_revision": imagery_revision(sensor), "source_coverage_fraction": coverage,
-                            "preprocessing": "PDS DN stretch, geographic mosaic, bilinear camera remap",
+                            "imagery_revision": atlas.balance.revision if atlas.balance else imagery_revision(sensor),
+                            "source_coverage_fraction": coverage,
+                            "preprocessing": ("PDS DN stretch, geographic mosaic, brightness-balanced product joins, "
+                                              "bilinear camera remap" if atlas.balance else
+                                              "PDS DN stretch, geographic mosaic, bilinear camera remap"),
                             "seed": settings["seed"], "source_products": sorted(atlas.provenance),
                             "images": images})
         if (frame.frame+1) % 5 == 0:
-            print(f"{name}: {frame.frame+1}/{settings['frames']} paired frames", flush=True)
-    document = {"initial_conditions": selected, "settings": settings, "observations": records}
-    save_json(stamp, document)
-    return document
+            print(f"{frame.trajectory}: {frame.frame+1} paired frames", flush=True)
+    return records
+
+
+def field_snapshots(name, coordinates, atlases):
+    axis = np.linspace(0, CAMERA_RESOLUTION-1, 129)
+    axes = np.ogrid[:CAMERA_RESOLUTION,:CAMERA_RESOLUTION]
+    for index, (longitude, latitude) in enumerate(coordinates):
+        for offset in (0, 2, -2, 5, -5, 10, -10):
+            lon = (longitude+offset) % 360
+            coarse = ray_geography(axis[None,:], axis[:,None], lon, latitude, 120)
+            if any(atlas.sample_with_coverage(*coarse)[1] < MIN_SOURCE_COVERAGE for atlas in atlases.values()):
+                continue
+            fine = ray_geography(axes[1], axes[0], lon, latitude, 120)
+            if all(atlas.sample_with_coverage(*fine)[1] >= MIN_SOURCE_COVERAGE for atlas in atlases.values()):
+                yield Frame(f"{name}_{index:05d}", lon, latitude, 120, 120, name, index)
+                break
+        else:
+            raise ValueError(f"Insufficient coverage for {name} site {index+1}")
+
+
+def build_field_tests(root, output, settings):
+    manifest = output/"scenarios.json"
+    if manifest.is_file():
+        previous = read_json(manifest)
+        if previous["settings"] != settings:
+            raise ValueError(f"Use a separate output folder for changed field-test settings ({manifest})")
+        if all((output/image["path"]).is_file() for scenarios in previous["scenarios"].values()
+               for scenario in scenarios for row in scenario["observations"] for image in row["images"].values()):
+            print(f"Field scenarios already rendered in {output}", flush=True)
+            return
+    balance_root = settings.get("balance_root")
+    atlases = {s: Atlas(root, s, lazy=not balance_root, balance_root=balance_root) for s in SOURCES}
+    by_mode = {"lost": [], "tracking": []}
+    for region, spec, sites in field_test_specs():
+        name = f"field-{region}-sites"
+        snapshots = render_frames(field_snapshots(name, sites, atlases), atlases, output, settings)
+        by_mode["lost"].append({"id": name, "region": region, "observations": snapshots})
+        arc = choose_arc(spec, atlases, settings["frames"], settings["overlap"])
+        frames = propagate(arc, settings["overlap"], settings["frames"])
+        by_mode["tracking"].append({"id": spec["name"], "region": region,
+                                    "observations": render_frames(frames, atlases, output, settings)})
+    save_json(manifest, {"settings": settings, "scenarios": by_mode})
+    print(f"Saved {sum(map(len, by_mode.values()))} field scenarios to {output}", flush=True)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--output", type=Path, default=OUTPUT)
+    p.add_argument("--output", type=Path)
     p.add_argument("--data-root", type=Path)
+    p.add_argument("--balance-root", type=Path)
     p.add_argument("--plan", type=Path, default=OUTPUT/"manifests/trajectory_plan.json")
-    p.add_argument("--frames", type=int, default=25)
+    p.add_argument("--field-tests", action="store_true", help="Render separate dashboard snapshots and arcs")
+    p.add_argument("--frames", type=int, help="Frames per arc (25 for the study, 5 for field tests)")
     p.add_argument("--trajectory", nargs="+", choices=[s["name"] for s in trajectory_specs(SEED)])
-    p.add_argument("--overlap", type=float, default=.7)
+    p.add_argument("--overlap", type=float, help="Frame overlap (0.7 for the study, 0.35 for field tests)")
     p.add_argument("--seed", type=int, default=SEED)
     p.add_argument("--blur-length", type=int, default=15)
     p.add_argument("--blur-angle-deg", type=float, default=18)
@@ -225,6 +297,12 @@ def main(argv=None):
     p.add_argument("--clahe-grid", type=int, default=8)
     p.add_argument("--workers", type=int, default=3)
     args = p.parse_args(argv)
+    if args.output is None:
+        args.output = FIELD_TESTS if args.field_tests else OUTPUT
+    if args.frames is None:
+        args.frames = 5 if args.field_tests else 25
+    if args.overlap is None:
+        args.overlap = .35 if args.field_tests else .7
     if (args.frames < 1 or args.workers < 1 or not 0 < args.overlap < 1 or args.clahe_grid < 1
             or not math.isfinite(args.clahe_clip) or args.clahe_clip <= 0):
         p.error("Choose positive sizes and a fractional overlap between zero and one")
@@ -234,7 +312,15 @@ def main(argv=None):
         root = ASSETS
     settings = {key: getattr(args, key) for key in ("frames", "overlap", "seed", "blur_length",
                                                     "blur_angle_deg", "clahe_clip", "clahe_grid")}
+    if args.balance_root:
+        settings["balance_root"] = str(args.balance_root)
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.field_tests:
+        if args.trajectory or args.output.resolve() == OUTPUT:
+            p.error("Field tests use a separate output folder and the full set of field scenarios")
+        cv2.setNumThreads(1)
+        build_field_tests(root, args.output, settings)
+        return
     specs = [spec for spec in trajectory_specs(args.seed)
              if args.trajectory is None or spec["name"] in args.trajectory]
     if args.trajectory and args.output.resolve() == OUTPUT:

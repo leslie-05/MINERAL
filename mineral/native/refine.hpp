@@ -9,6 +9,7 @@ struct Correspondence {
 
 struct Verified {
     FinePose pose;
+    Candidate seed;
     std::vector<Correspondence> matches;
     double spread = 0;
     double margin = 0;
@@ -58,7 +59,8 @@ struct Registration {
         return (ab - a * b / count) / std::sqrt(av * bv);
     }
 
-    double structure_score(const FinePose &pose, const std::vector<float> &observed) const {
+    double structure_score(const FinePose &pose, const std::vector<float> &observed,
+                           std::vector<float> *sampled) const {
         const double d = ground_width(pose.altitude) / n;
         const double dx = d * aspect;
         const double x0 = pose.x - (n - 1) * .5 * dx;
@@ -71,6 +73,7 @@ struct Registration {
                 valid += aligned[j*n+i] > 0;
             }
         }
+        if (sampled) *sampled = aligned;
         if (valid < .93*n*n) return -2;
         const auto known = detail(aligned, n);
         double a = 0, b = 0, aa = 0, bb = 0, ab = 0;
@@ -111,7 +114,8 @@ void maximize(const Registration &reg, FinePose &p, double step_xy, double step_
     }
 }
 
-Verified refine(const Image &image, const Bank &bank, const Candidate &candidate) {
+Verified refine(const Image &image, const Bank &bank, const Candidate &candidate,
+                const std::filesystem::path *folder = nullptr) {
     const double x = candidate.lon * base - .5, y = (10 - candidate.lat) * base - .5;
     const double extent = ground_width(candidate.altitude * 1.30);
     const int half = std::ceil(extent * .58) + 13;
@@ -130,9 +134,20 @@ Verified refine(const Image &image, const Bank &bank, const Candidate &candidate
 
     Verified result;
     result.pose = {pose.x + left, pose.y + top, pose.altitude, pose.score};
+    result.seed = candidate;
     if (pose.score < .50 || result.pose.y < -.5 || result.pose.y >= 20*base-.5) return result;
     const auto observed = detail(fine.query, full);
-    result.structure = fine.structure_score(pose, observed);
+    std::vector<float> aligned;
+    result.structure = fine.structure_score(pose, observed, folder ? &aligned : nullptr);
+    if (folder) {
+        trace_array(*folder, "registration-query.f32", fine.query);
+        trace_array(*folder, "registration-reference.f32", aligned);
+        trace_array(*folder, "intensity.u8", area.pixels);
+        std::ofstream meta(*folder/"registration.json");
+        meta << "{\"size\":" << full << ",\"crop_side\":" << area.width
+             << ",\"left\":" << left << ",\"top\":" << top << "}\n";
+        if (!meta) throw std::runtime_error("Could not write registration trace metadata");
+    }
     result.evidence = .42*pose.score + .58*result.structure;
     if (result.structure < .30 || result.evidence < .53) return result;
     const int patch = std::max(7, (full * 3 / 10) | 1);

@@ -136,7 +136,7 @@ def worker(task):
     return path
 
 
-def collect(output, files):
+def collect(output, files, algorithms=tuple(METHODS)):
     files = sorted(path for path in files if path.is_file())
     if not files:
         return
@@ -154,9 +154,9 @@ def collect(output, files):
     pairs = defaultdict(set)
     for row in rows:
         pairs[case(row)].add(row["algorithm"])
-    paired = [row for row in rows if pairs[case(row)] == METHODS.keys()]
+    complete = [row for row in rows if pairs[case(row)] == set(algorithms)]
     groups = defaultdict(list)
-    for row in paired:
+    for row in complete:
         row = {"reference": row["source"], **row}
         for dimensions in [(), ("source",), ("altitude_km",), ("trajectory",), ("variant",), ("mode",),
                            ("source", "altitude_km", "variant", "mode"), ("source", "reference"),
@@ -188,7 +188,8 @@ def collect(output, files):
                         "recovery_attempts": attempted,
                         "recoveries_1km": sum(r["recovery_success_1km"] for r in group),
                         "local_failures": sum(r["local_failed"] for r in group)})
-    save_json(output/"summary.json", {"rows": len(rows), "paired_rows": len(paired), "groups": summary})
+    save_json(output/"summary.json", {"rows": len(rows),
+              "paired_rows": len(complete) if len(algorithms) > 1 else 0, "groups": summary})
 
 
 def median(values):
@@ -220,8 +221,9 @@ def main(argv=None):
     p.add_argument("--variant", nargs="+", choices=VARIANTS, default=VARIANTS)
     p.add_argument("--mode", nargs="+", choices=MODES, default=MODES)
     p.add_argument("--source", nargs="+", choices=SOURCES, default=SOURCES)
-    p.add_argument("--reference", choices=REFERENCE_CHOICES, default="same",
-                   help="Reference bank for both algorithms. 'cross' uses the other instrument for each source.")
+    p.add_argument("--reference", choices=(*REFERENCE_CHOICES, "all"), default="same",
+                   help="Choose paired, cross-catalog, individual, or all reference banks.")
+    p.add_argument("--algorithm", choices=METHODS, nargs="+", default=list(METHODS))
     p.add_argument("--jobs", type=int, default=1, help="Independent workers. Use one for resource comparisons.")
     p.add_argument("--wait-for-dataset", action="store_true", help="Wait for the simulator to write each trajectory")
     args = p.parse_args(argv)
@@ -238,11 +240,12 @@ def main(argv=None):
     config = {"dataset": locator(args.dataset), "databases": locator(args.databases),
               "size": args.size, "frames": args.frames, "trajectory": args.trajectory,
               "variants": list(args.variant), "modes": list(args.mode), "sources": list(args.source),
-              "jobs": args.jobs, "reference": args.reference}
+              "jobs": args.jobs, "reference": args.reference, "algorithms": args.algorithm}
     stamp = root/"run.json"
     if stamp.exists():
         previous = read_json(stamp)
         previous["config"].setdefault("reference", "same")
+        previous["config"].setdefault("algorithms", list(METHODS))
         for entry in ("dataset", "databases"):
             previous["config"][entry] = locator(ROOT/previous["config"][entry])
         if previous["config"] != config:
@@ -277,8 +280,11 @@ def main(argv=None):
                 if not rows:
                     raise ValueError(f"No selected frames for {name}")
                 fingerprint = sha256(path.read_bytes()).hexdigest()[:16]
-                for sensor, mode, variant, algorithm in product(args.source, args.mode, args.variant, METHODS):
-                    reference = reference_sensor(sensor, args.reference)
+                catalogs = [(sensor, reference) for sensor in args.source
+                            for reference in (SOURCES if args.reference == "all" else
+                                              (reference_sensor(sensor, args.reference),))]
+                for (sensor, reference), mode, variant, algorithm in product(
+                        catalogs, args.mode, args.variant, args.algorithm):
                     catalog = sensor if reference == sensor else f"{sensor}_to_{reference}"
                     destination = shards/f"{name}-{catalog}-{mode}-{variant}-{algorithm}-{fingerprint}.json"
                     intended.add(destination)
@@ -297,8 +303,8 @@ def main(argv=None):
                 finished += 1
                 print(f"{finished} complete, {len(jobs)} queued: {future.result().name}", flush=True)
             if done and finished//4 != (finished-len(done))//4:
-                collect(root, intended)
-    collect(root, intended)
+                collect(root, intended, args.algorithm)
+    collect(root, intended, args.algorithm)
 
 
 if __name__ == "__main__":

@@ -9,16 +9,27 @@ from mineral.config import ASSETS, INSTRUMENTS
 from mineral.imagery import SourceMosaic, cells, write_tile
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data-root", type=Path, default=ASSETS)
     p.add_argument("--instrument", choices=INSTRUMENTS, nargs="+", default=INSTRUMENTS)
     p.add_argument("--bounds", type=int, nargs=4, action="append")
     p.add_argument("--workers", type=int, default=2)
-    args = p.parse_args()
+    p.add_argument("--balance-root", type=Path,
+                   help="Calibrate both sides of product joins from existing prepared tiles")
+    args = p.parse_args(argv)
+    if args.workers < 1:
+        p.error("Worker count must be positive")
+    cv2.setNumThreads(1)
+    if args.balance_root:
+        if args.bounds:
+            p.error("Brightness calibration uses the full atlas")
+        from mineral.panel_balance import build
+        for sensor in args.instrument:
+            build(args.data_root, args.balance_root, sensor, args.workers)
+        return
     if args.bounds and args.data_root.resolve() == (ASSETS).resolve():
         p.error("Use a separate data root for a scoped build")
-    cv2.setNumThreads(1)
     grid = list(cells(args.bounds))
     for sensor in args.instrument:
         source = SourceMosaic(args.data_root,sensor)

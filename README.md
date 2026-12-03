@@ -37,7 +37,15 @@ py -3.12 -m mineral view
 
 Use `py -3.12` in place of `python` in the examples below. The Windows dense engine uses PocketFFT. Its BSD license is in the bundled header. [PocketFFT source](https://github.com/mreineck/pocketfft/tree/4d865cba24359b05b37da4e75aee24498c3b78e7)
 
-Open [the local console](http://127.0.0.1:8765). The demo runs both engines at 120 km. The console replays measured matches by default and runs the CPU engines for settings without saved results. Use `python -m mineral --help` for all commands.
+Open [the local console](http://127.0.0.1:8765). The demo runs both engines at 120 km. Select **Run live** to start a fresh match and use **Play** to advance through the selected dataset. Pixel binning offers 2048, 1024 and 512 pixels per side for a full-size frame. Benchmark replay is available at the matching recorded resolution. Drag the globe or corridor map to pan, scroll to zoom, and use **Recenter** to return to following the observation.
+
+The dashboard can also load `assets/field-tests`. It contains independent lost-in-space sites and short tracking arcs for the southern, equatorial and northern corridor. These are additional live tests rendered from the Kaguya products. Copy that folder into the same location on another machine, or generate it from a prepared raw inventory.
+
+```sh
+python -m mineral simulate --field-tests --data-root /path/to/kaguya-data
+```
+
+The dashboard reference pane displays the crop at its native atlas size and balances brightness across nominal product joins. Zero-valued coverage gaps and the original matching banks are preserved.
 
 | Folder | Contents |
 | --- | --- |
@@ -81,6 +89,34 @@ python -m mineral report --benchmark assets/.runs/cross-smoke --output assets/.r
 ```
 
 The report command requires the `study` extra. The benchmark records the observation instrument as `source` and the bank instrument as `reference` in `results.csv`, with rates for each direction in `summary.json`. Omit the trajectory, frame and variant filters for the full cross-catalog run, which defaults to `assets/.runs/benchmark-cross`.
+
+### Brightness-balanced panels and benchmarks
+
+Use a prepared atlas root containing `panels/TC` and `panels/MI_v2`. Each GeoTIFF carries the source product ownership used to estimate and taper brightness offsets. TC uses one correction near its joins. MI widens the existing narrow transitions and removes residual steps. Simulation and ORB apply the same field at native resolution. Dense rebuilds its intensity atlas and five template levels from the 128-pixel-per-degree calibration grid. Zero remains the no-coverage value.
+
+```sh
+python -m mineral.prepare_panels --data-root PREPARED_ATLAS --balance-root assets/.balanced/calibration --workers 6
+python -m mineral data build --data-root PREPARED_ATLAS --balance-root assets/.balanced/calibration --database-root assets/.balanced/banks --workers 6
+python -m mineral simulate --data-root PREPARED_ATLAS --balance-root assets/.balanced/calibration --output assets/.balanced/samples --blur-length 81
+python -m mineral benchmark --dataset assets/.balanced/samples --databases assets/.balanced/banks --reference all --frames 3 --jobs 6 --output assets/.balanced/run
+python -m mineral.balanced_report --calibration assets/.balanced/calibration --dataset assets/.balanced/samples --results assets/.balanced/run/results.csv
+```
+
+The variants are original, motion blur with an 81 px kernel at 18° on the 2,048 px input, and CLAHE with clip limit 2 on an 8 × 8 grid. The [three-frame comparison](study/figures/brightness-balanced) has 720 queries per matcher across repeated conditions. The plots report accepted fixes within 100 m and 1 km, accepted fixes outside 1 km, and rejections. ORB uses 96-bit descriptors throughout.
+
+The [expanded comparison](study/figures/brightness-balanced-1000) uses 1,000 distinct frames. Both matchers see the same observations, and each frame is assigned to one test condition. Each condition spans five altitudes and both hemispheres.
+
+```sh
+python -m mineral.frame_study prepare --panels PREPARED_ATLAS
+python -m mineral.frame_study benchmark --jobs 8
+python -m mineral.balanced_report --dataset assets/.balanced/distinct-frames --results assets/.balanced/distinct-run-1000/results.csv --output study/figures/brightness-balanced-1000
+```
+
+Use the comparison notebook to regenerate the plots from the saved results.
+
+```sh
+python -m mineral view --dataset assets/.balanced/samples --databases assets/.balanced/banks --field-tests assets/.balanced/field-tests --replay
+```
 
 ## Restore or rebuild the assets
 

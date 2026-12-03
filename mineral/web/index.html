@@ -15,21 +15,37 @@
 <main>
   <form id="controls" class="controls">
     <label>Instrument<select id="source"></select></label>
-    <label>Altitude<select id="altitude"></select></label>
-    <label>Trajectory<select id="trajectory"></select></label>
-    <label>Observation<select id="variant"></select></label>
     <label>Navigation<select id="mode"></select></label>
+    <label>Altitude<select id="altitude"></select></label>
+    <label>Dataset<select id="trajectory"></select></label>
+    <label>Observation<select id="variant"></select></label>
+    <label>Pixel binning<select id="binning"></select></label>
     <label>Matcher<select id="method"></select></label>
+    <label>Execution<select id="execution"><option value="replay">Benchmark replay</option><option value="live" selected>Live engine</option></select></label>
+    <button type="button" id="run">Run live</button>
   </form>
   <div class="grid">
     <section class="map-panel">
-      <header><h2>Lunar track</h2><span id="coordinate" class="engraved">—</span></header>
+      <header>
+        <h2>Lunar track</h2>
+        <div class="map-controls" aria-label="Map controls">
+          <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="recenter">Recenter</button>
+        </div>
+        <span id="coordinate" class="engraved">—</span>
+      </header>
       <div class="map-wrap">
-        <canvas id="moon" width="780" height="420" aria-label="Orthographic lunar view and observation footprint"></canvas>
+        <canvas id="moon" width="780" height="420" tabindex="0" aria-label="Orthographic lunar map. Drag to pan or scroll to zoom."></canvas>
       </div>
-      <canvas id="strip" width="780" height="126" aria-label="Equirectangular Kaguya coverage from minus ten to plus ten degrees"></canvas>
-      <div class="map-key"><span class="truth">Ground truth</span><span class="dense">Dense fix</span><span class="orb">ORB fix</span><span class="failed">Rejected</span></div>
-      <div class="attribution">Kaguya MI / TC · ISAS/JAXA DARTS · ±10° reference corridor</div>
+      <canvas id="strip" width="780" height="126" tabindex="0" aria-label="Kaguya coverage map. Drag to pan or scroll to zoom."></canvas>
+      <div class="map-key">
+        <span class="truth">Ground truth</span>
+        <span id="dense-fix" class="dense" hidden></span>
+        <span id="orb-fix" class="orb" hidden></span>
+        <span class="failed">Rejected frame</span>
+      </div>
+      <div class="attribution">Drag to pan · Scroll to zoom · Kaguya MI / TC · ISAS/JAXA DARTS</div>
     </section>
     <section class="match-panel">
       <header><h2>Optical solution</h2><span id="frame-name" class="engraved">—</span></header>

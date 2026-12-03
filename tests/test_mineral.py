@@ -17,7 +17,7 @@ from mineral.data import enough_space, extract_asset, label_identity, validate_o
 from mineral.navigation import Navigation
 from mineral.benchmark import collect
 from mineral.geometry import panel_id, surface_error_m
-from mineral.imagery import inspect, products, read_json
+from mineral.imagery import inspect, products, read_json, smooth_join_offsets
 from mineral.simulate import OUTPUT, SOURCES, VARIANTS, augment, blur_kernel, propagate, trajectory_specs
 
 
@@ -65,6 +65,36 @@ def test_tracking_receives_only_estimates():
     assert engine.calls == [("first",None),("second",None)]
     assert surface_error_m(359.99,0,.01,0) < 650
     assert panel_id(360,-.1) == 0
+
+
+def test_native_brightness_balance_preserves_gaps_and_wrapped_windows():
+    from mineral.panel_balance import BrightnessBalance
+
+    owners = np.repeat([[1]*15 + [2]*14 + [0]*3], 16, axis=0).astype("u2")
+    source = np.choose(owners, [0, 80, 120]).astype("u1")
+    options = {"width": 6, "sigma": 2, "strip": 2, "min_rows": 4, "min_strip": 2}
+    offsets = smooth_join_offsets(source, owners, **options)
+    assert np.all(offsets[owners == 0] == 0)
+    assert offsets[8,14] > 18 and offsets[8,15] < -18
+    assert np.all(offsets[:, :8] == 0)
+
+    balance = BrightnessBalance.__new__(BrightnessBalance)
+    balance.scale = 4
+    balance.owners = owners
+    balance.offsets = np.rint(offsets).astype("i1")
+    hi_owners = owners.repeat(4, axis=0).repeat(4, axis=1)
+    native = source.repeat(4, axis=0).repeat(4, axis=1)
+    cols = np.arange(-12, 88) % native.shape[1]
+    full = native[8:56, cols]
+    for ix in (slice(0, 40), slice(40, 100)):
+        part = full[:, ix].copy()
+        balance.apply(part, hi_owners[8:56, cols[ix]], -12+ix.start, 8)
+        assert np.all(part[hi_owners[8:56, cols[ix]] == 0] == 0)
+        full[:, ix] = part
+    single = native[8:56, cols].copy()
+    balance.apply(single, hi_owners[8:56, cols], -12, 8)
+    assert np.array_equal(single, full)
+    assert abs(int(full[20, 71])-int(full[20, 72])) <= 2
 
 
 def test_pds_catalog_and_label_identity(tmp_path):

@@ -15,10 +15,12 @@ from mineral.geometry import panel_id
 from mineral.imagery import Atlas, cells, imagery_revision, save_json, tile_path
 
 
-def build_block(atlas, lon, lat):
+def build_block(atlas, lon, lat, *, trace=None):
     n = atlas.n
     halo = 192
     src, valid = atlas.window(lon*n-halo, (9-lat)*n-halo, n+2*halo,n+2*halo,guard=True)
+    if trace is not None:
+        trace.update(atlas=src, halo=halo, core=n, scales=[])
     retained_points, retained_desc = [], []
     for factor, quota in [(1,9),(2,3),(4,2)]:
         side = src.shape[0]//factor
@@ -27,7 +29,8 @@ def build_block(atlas, lon, lat):
                                                    interpolation=cv2.INTER_AREA) > .999
         if not mask.any():
             continue
-        xy, desc, response = orb_features(enhance(im,mask), max(2400, quota*420),mask)
+        prepared = enhance(im,mask)
+        xy, desc, response = orb_features(prepared, max(2400, quota*420),mask)
         xy = (xy+.5)*factor-.5-halo
         inside = (xy >= 0).all(axis=1) & (xy < n).all(axis=1)
         xy, desc, response = xy[inside],desc[inside],response[inside]
@@ -40,6 +43,8 @@ def build_block(atlas, lon, lat):
                 chosen.append(k)
         retained_points.append(xy[chosen])
         retained_desc.append(desc[chosen])
+        if trace is not None:
+            trace["scales"].append((factor, quota, prepared, xy[chosen]))
     if not retained_points:
         return np.empty((0,2),"<u2"),np.empty((0,32),"u1")
     xy, desc = np.concatenate(retained_points), np.concatenate(retained_desc)
@@ -52,7 +57,7 @@ def build_block(atlas, lon, lat):
     return quantize(lon+xy[:,0]/n,lat+1-xy[:,1]/n,panel),desc
 
 
-def main():
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data-root",type=Path,default=ASSETS)
     p.add_argument("--database-root",type=Path,default=BANKS)
@@ -60,16 +65,18 @@ def main():
     p.add_argument("--bounds",type=int,nargs=4,action="append")
     p.add_argument("--bits",type=int,nargs="+",choices=(96,128,256),default=DESCRIPTOR_BITS)
     p.add_argument("--workers",type=int,default=2)
+    p.add_argument("--balance-root",type=Path)
     p.add_argument("--follow-preparation",action="store_true",
                    help="Wait for all input halo blocks while prepare_panels is running")
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.bounds and args.database_root.resolve() == (BANKS).resolve():
         p.error("Use a separate database root for a scoped validation build")
     grid = list(cells(args.bounds))
     cv2.setNumThreads(1)
     for sensor in args.instrument:
         paths = {bits:args.database_root/f"{sensor}_{bits}" for bits in args.bits}
-        revision = imagery_revision(sensor)
+        atlas = Atlas(args.data_root,sensor,balance_root=args.balance_root)
+        revision = atlas.balance.revision if atlas.balance else imagery_revision(sensor)
         for path in paths.values():
             if path.exists() and json.loads((path/"database.json").read_text()).get("imagery_revision",1) != revision:
                 raise ValueError(f"{path} uses older imagery. Choose a separate --database-root for the revised bank.")
@@ -79,7 +86,6 @@ def main():
         absent = [tile for tile in grid if not tile_path(args.data_root,sensor,*tile).is_file()]
         if absent and not args.follow_preparation:
             raise FileNotFoundError(f"{sensor}: {len(absent)} prepared blocks missing, first {absent[0]}")
-        atlas = Atlas(args.data_root,sensor)
         scratch = args.database_root/".features"/(sensor if revision == 1 else f"{sensor}_v{revision}")
         scratch.mkdir(parents=True,exist_ok=True)
         scope = {"bounds":args.bounds or [[0,-10,360,10]], "tiles":len(grid), "version":1}

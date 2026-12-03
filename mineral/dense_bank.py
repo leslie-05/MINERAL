@@ -41,31 +41,39 @@ def render(record,root,sensor):
     return w,s,e,n,result
 
 
-def build_intensity(root,output,sensor,workers):
+def build_intensity(root,output,sensor,workers,balance=None):
     output.mkdir(parents=True,exist_ok=True)
     bank=output/f"{sensor}.bin"
     meta=output/f"{sensor}.json"
     if meta.is_file() and bank.is_file():
+        if read_json(meta).get("imagery_revision") != (balance.revision if balance else None):
+            raise ValueError(f"Use a separate staging directory for changed imagery ({output})")
         return
-    inventory=read_json(root/"raw/inventory.json")["available"]
-    products=[r for r in inventory if r["instrument"]==sensor]
     shape=(20*PPD,360*PPD)
     temp=bank.with_suffix(".tmp")
     image=np.memmap(temp,mode="w+",dtype="u1",shape=shape)
-    with ThreadPoolExecutor(workers) as pool:
-        for i,(w,s,e,n,tile) in enumerate(pool.map(lambda rec:render(rec,root,sensor),products),1):
-            x,y=w*PPD,(10-n)*PPD
-            height,width=tile.shape
-            cut=slice(max(0,-y),min(height,shape[0]-y))
-            target=image[max(0,y):min(shape[0],y+height),x:x+width]
-            patch=tile[cut]
-            target[patch>0]=patch[patch>0]
-            if i%500==0 or i==len(products):
-                print(sensor,i,len(products),flush=True)
+    if balance:
+        image[:] = balance.reduced()
+    else:
+        inventory=read_json(root/"raw/inventory.json")["available"]
+        products=[r for r in inventory if r["instrument"]==sensor]
+        with ThreadPoolExecutor(workers) as pool:
+            for i,(w,s,e,n,tile) in enumerate(pool.map(lambda rec:render(rec,root,sensor),products),1):
+                x,y=w*PPD,(10-n)*PPD
+                height,width=tile.shape
+                cut=slice(max(0,-y),min(height,shape[0]-y))
+                target=image[max(0,y):min(shape[0],y+height),x:x+width]
+                patch=tile[cut]
+                target[patch>0]=patch[patch>0]
+                if i%500==0 or i==len(products):
+                    print(sensor,i,len(products),flush=True)
     image.flush()
     del image
     temp.replace(bank)
-    save_json(meta,{"instrument":sensor,"px_per_degree":PPD,"shape":shape,"bytes":bank.stat().st_size})
+    description = {"instrument":sensor,"px_per_degree":PPD,"shape":shape,"bytes":bank.stat().st_size}
+    if balance:
+        description["imagery_revision"] = balance.revision
+    save_json(meta,description)
 
 
 def build_pyramid(folder, sensor):
@@ -155,7 +163,16 @@ def build(args):
     cv2.setNumThreads(1)
     args.output.mkdir(parents=True,exist_ok=True)
     for sensor in args.instrument:
-        build_intensity(args.data_root,args.staging,sensor,args.workers)
+        balance = None
+        if args.balance_root:
+            from mineral.panel_balance import BrightnessBalance, CALIBRATION_PPD
+            if CALIBRATION_PPD != PPD:
+                raise ValueError("Brightness calibration must use the Dense base resolution")
+            balance = BrightnessBalance(args.balance_root, sensor)
+            existing = args.output/f"{sensor}.json"
+            if existing.is_file() and read_json(existing).get("imagery_revision") != balance.revision:
+                raise ValueError(f"Use a separate output directory for changed imagery ({args.output})")
+        build_intensity(args.data_root,args.staging,sensor,args.workers,balance)
         build_pyramid(args.staging,sensor)
         paths = [args.staging/f"{sensor}.bin"]
         for ppd in LEVELS:
@@ -177,6 +194,9 @@ def build(args):
         meta = {"format":1,"instrument":sensor,"longitude_deg":[0,360],"latitude_deg":[-10,10],
                 "panels":40,"levels_px_per_degree":list(LEVELS),"bytes":sum(x["bytes"] for x in files.values()),
                 "source_coverage":float(coverage.mean()),"missing_degree_cells":int(np.sum(coverage==0)),"files":files}
+        if balance:
+            meta["imagery_revision"] = balance.revision
+            meta["brightness_balanced"] = True
         path = args.output/f"{sensor}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(meta,indent=2)+"\n")
@@ -191,4 +211,5 @@ if __name__ == "__main__":
     parser.add_argument("--output",type=Path,default=ATLAS_ROOT)
     parser.add_argument("--instrument",choices=INSTRUMENTS,nargs="+",default=INSTRUMENTS)
     parser.add_argument("--workers",type=int,default=4)
+    parser.add_argument("--balance-root",type=Path)
     build(parser.parse_args())

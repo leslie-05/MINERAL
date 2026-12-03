@@ -6,7 +6,6 @@
 #include <psapi.h>
 #include <wincodec.h>
 #include <wrl/client.h>
-#include <filesystem>
 #else
 #include <png.h>
 #include <fcntl.h>
@@ -30,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -407,6 +407,23 @@ struct Candidate {
     double rank = -2;
 };
 
+const std::array<int,5> levels{128,80,56,40,32};
+const std::array<std::vector<double>,5> hypotheses{{
+    {40,47,55,63}, {73,80,94}, {108,120,139}, {160,184}, {200}
+}};
+
+template<class T>
+void trace_array(const std::filesystem::path &folder, const char *name, const std::vector<T> &values) {
+    std::ofstream file(folder/name, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(values.data()), values.size()*sizeof(T));
+    if (!file) throw std::runtime_error(std::string("Could not write trace ") + name);
+}
+
+struct RetrievalTrace {
+    const std::filesystem::path &folder;
+    const Candidate &seed;
+};
+
 using PanelMask = std::array<bool, 40>;
 
 PanelMask nearby(double lon, double lat) {
@@ -447,10 +464,12 @@ class Matcher {
         std::array<Candidate,40> panels;
     };
 
-    Template prepare(const Image &image, int ppd, double altitude) {
+    Template prepare(const Image &image, int ppd, double altitude, const RetrievalTrace *trace) {
         const int n = std::max(8, static_cast<int>(std::lround(altitude * 1000 * camera_width * ppd / metres_per_degree)));
         auto values = resize(image, n, n);
+        if (trace) trace_array(trace->folder, "scaled.f32", values);
         values = detail(values, n);
+        if (trace) trace_array(trace->folder, "detail.f32", values);
         double mean = 0, energy = 0;
         for (float value : values) mean += value;
         mean /= values.size();
@@ -502,7 +521,8 @@ class Matcher {
     }
 
     void scan_tile(const Template &query, const std::vector<float> &numerator, double sign, int ppd, int x, int y, int max_x, int max_y, int offset,
-                   const PanelMask &includes, std::vector<Candidate> &candidates, std::array<Candidate,40> &panels) {
+                   const PanelMask &includes, std::vector<Candidate> &candidates, std::array<Candidate,40> &panels,
+                   float *response) {
         Candidate first;
         const int n = query.width;
         const int count = n*n, minimum = std::ceil(.90*count);
@@ -511,15 +531,19 @@ class Matcher {
             const double lat = 10 - (y+j+half) / ppd;
             for (int i = offset; i < max_x+offset; ++i) {
                 const double raw = numerator[j*side+i] * (sign * query.denominator_scale);
-                if (raw <= 0 || BoxSums::total(boxes.valid, i, j, n, n) < minimum) continue;
+                if ((!response && raw <= 0) || BoxSums::total(boxes.valid, i, j, n, n) < minimum) continue;
                 const double sum = BoxSums::total(boxes.sum, i, j, n, n);
                 const double norm = BoxSums::total(boxes.square, i, j, n, n) - sum*sum/count;
-                if (norm < 9*count || raw*raw < .09*norm) continue;
+                if (norm < 9*count || (!response && raw*raw < .09*norm)) continue;
                 const double score = raw / std::sqrt(norm);
-                if (score <= .3) continue;
+                if (!response && score <= .3) continue;
                 const double lon = longitude((x+i+half)/ppd);
                 const int p = panel(lon, lat);
                 if (!includes[p]) continue;
+                if (response) {
+                    response[(j-offset)*max_x+i-offset] = score;
+                    if (score <= .3) continue;
+                }
                 const Candidate point{score, lon, lat, query.altitude, score};
                 if (score > panels[p].score) panels[p] = point;
                 if (score > first.score) first = point;
@@ -529,11 +553,12 @@ class Matcher {
     }
 
     void level(const Image &image, const Bank &bank, int ppd, const std::vector<double> &altitudes,
-               const PanelMask &includes, std::vector<Candidate> &candidates, std::array<Candidate,40> &panels) {
+               const PanelMask &includes, std::vector<Candidate> &candidates, std::array<Candidate,40> &panels,
+               const RetrievalTrace *trace = nullptr) {
         std::vector<Template> queries;
         int max_width = 0;
         for (double altitude : altitudes) {
-            auto data = prepare(image, ppd, altitude);
+            auto data = prepare(image, ppd, altitude, trace && trace->seed.altitude == altitude ? trace : nullptr);
             if (data.denominator_scale == 0) continue;
             max_width = std::max(max_width, data.width);
             queries.push_back(std::move(data));
@@ -556,6 +581,11 @@ class Matcher {
             const int max_y = std::min(step, bank.height-y);
             for (int x = 0; x < bank.width; x += step) {
                 const int max_x = std::min(step, bank.width-x);
+                if (trace) {
+                    const auto &seed = trace->seed;
+                    const auto seed_x = seed.lon*ppd + 1e-8, seed_y = (10-seed.lat)*ppd + 1e-8;
+                    if (seed_x < x || seed_x >= x+max_x || seed_y < y || seed_y >= y+max_y) continue;
+                }
                 if (!in_search(includes, double(x)/ppd, double(x+max_x)/ppd,
                                10.0-double(y+max_y)/ppd, 10.0-double(y)/ppd)) continue;
                 const auto read_started = Clock::now();
@@ -563,16 +593,31 @@ class Matcher {
                 reference_ms += elapsed(read_started);
                 const auto match_started = Clock::now();
                 target_spectrum();
+                std::vector<float> response;
+                if (trace) response.resize(max_x*max_y, std::numeric_limits<float>::quiet_NaN());
                 for (size_t i = 0; i < queries.size(); i += 2) {
                     auto &first = queries[i];
                     correlate(first);
                     scan_tile(first, correlation.real, 1, ppd, x-halo, y-halo, max_x, max_y,
-                              halo-first.width/2, includes, first.peaks, first.panels);
+                              halo-first.width/2, includes, first.peaks, first.panels,
+                              trace && trace->seed.altitude == first.altitude ? response.data() : nullptr);
                     if (i + 1 < queries.size()) {
                         auto &second = queries[i+1];
                         scan_tile(second, correlation.imag, -1, ppd, x-halo, y-halo, max_x, max_y,
-                                  halo-second.width/2, includes, second.peaks, second.panels);
+                                  halo-second.width/2, includes, second.peaks, second.panels,
+                                  trace && trace->seed.altitude == second.altitude ? response.data() : nullptr);
                     }
+                }
+                if (trace) {
+                    trace_array(trace->folder, "tile.u8", tile.pixels);
+                    trace_array(trace->folder, "response.f32", response);
+                    std::ofstream meta(trace->folder/"retrieval.json");
+                    meta << "{\"ppd\":" << ppd << ",\"width\":" << max_x << ",\"height\":" << max_y
+                         << ",\"tile_side\":" << side << ",\"x\":" << x << ",\"y\":" << y << ",\"halo\":" << halo
+                         << ",\"seed\":[" << std::setprecision(16) << trace->seed.lon << ',' << trace->seed.lat
+                         << ',' << trace->seed.altitude << ',' << trace->seed.score << "]}\n";
+                    if (!meta) throw std::runtime_error("Could not write retrieval trace metadata");
+                    return;
                 }
                 matching_ms += elapsed(match_started);
             }
@@ -603,19 +648,28 @@ public:
         double reference_ms = 0, matching_ms = 0;
     };
 
+    void trace_retrieval(const Image &image, const std::string &prefix, const PanelMask &includes,
+                         const RetrievalTrace &trace) {
+        for (size_t i = 0; i < levels.size(); ++i) {
+            const auto &altitudes = hypotheses[i];
+            if (std::find(altitudes.begin(), altitudes.end(), trace.seed.altitude) == altitudes.end()) continue;
+            const int ppd = levels[i];
+            Bank bank(prefix + (ppd == base ? "" : "_" + std::to_string(ppd)) + ".detail.p4", ppd, true);
+            Retrieval unused;
+            level(image, bank, ppd, altitudes, includes, unused.candidates, unused.panels, &trace);
+            return;
+        }
+    }
+
     Retrieval search(const Image &image, const std::string &prefix, const PanelMask &includes) {
         Retrieval found;
         std::vector<Candidate> peaks;
         reference_ms = matching_ms = 0;
-        const std::array<int,5> levels{128,80,56,40,32};
-        const std::array<std::vector<double>,5> operational{{
-            {40,47,55,63}, {73,80,94}, {108,120,139}, {160,184}, {200}
-        }};
         for (size_t i = 0; i < levels.size(); ++i) {
             const int ppd = levels[i];
             Bank bank(prefix + (ppd == base ? "" : "_" + std::to_string(ppd))
                       + ".detail.p4", ppd, true);
-            level(image, bank, ppd, operational[i], includes, peaks, found.panels);
+            level(image, bank, ppd, hypotheses[i], includes, peaks, found.panels);
         }
         for (const auto &p : found.panels) if (p.score >= .3) peaks.push_back(p);
         std::sort(peaks.begin(), peaks.end(), [](const Candidate &a, const Candidate &b) { return a.rank > b.rank; });
@@ -654,7 +708,7 @@ void json_candidates(const Matcher::Retrieval &result) {
 }
 
 void run(Matcher &matcher, const std::string &prefix, const std::string &path, int size,
-         const std::optional<std::pair<double,double>> &prior) {
+         const std::optional<std::pair<double,double>> &prior, const std::string &trace_path = "") {
     const auto start = Clock::now();
     const auto baseline = rss();
     const auto image = load_png(path, size);
@@ -701,9 +755,20 @@ void run(Matcher &matcher, const std::string &prefix, const std::string &path, i
     json_candidates(result);
     json_fix(fix);
     std::cout << "}\n" << std::flush;
+    if (!trace_path.empty()) {
+        const auto folder = std::filesystem::u8path(trace_path);
+        trace_array(folder, "binned.u8", image.pixels);
+        if (!result.candidates.empty()) {
+            const auto &seed = fix.accepted ? fix.seed : result.candidates.front();
+            matcher.trace_retrieval(image, prefix, includes, {folder, seed});
+            const Bank bank(prefix + ".bin", base);
+            refine(image, bank, seed, &folder);
+        }
+    }
 }
 
-void request(Matcher &matcher, const std::string &prefix, const std::string &line, int size) {
+void request(Matcher &matcher, const std::string &prefix, const std::string &line, int size,
+             const std::string &trace_path = "") {
     const auto tab = line.find('\t');
     std::optional<std::pair<double,double>> prior;
     if (tab != std::string::npos) {
@@ -713,9 +778,10 @@ void request(Matcher &matcher, const std::string &prefix, const std::string &lin
             throw std::runtime_error("Expected prior longitude and latitude within atlas");
         prior = {lon,lat};
     }
-    run(matcher, prefix, line.substr(0,tab), size, prior);
+    run(matcher, prefix, line.substr(0,tab), size, prior, trace_path);
 }
-int navigate(const std::string &prefix, const std::string &resolution, const std::string &file) {
+int navigate(const std::string &prefix, const std::string &resolution, const std::string &file,
+             const std::string &trace_path) {
     try {
         const int size = std::stoi(resolution);
         if (size != 512 && size != 1024 && size != 2048) throw std::runtime_error("Unsupported processing size");
@@ -724,10 +790,11 @@ int navigate(const std::string &prefix, const std::string &resolution, const std
 #endif
         Matcher matcher;
         if (file == "-") {
+            if (!trace_path.empty()) throw std::runtime_error("Trace requires a single PNG input");
             std::string path;
             while (std::getline(std::cin, path)) if (!path.empty()) request(matcher, prefix, path, size);
         } else {
-            request(matcher, prefix, file, size);
+            request(matcher, prefix, file, size, trace_path);
         }
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
@@ -742,14 +809,15 @@ int wmain(int argc, wchar_t **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
-    if (argc != 4) {
-        std::cerr << "Usage: dense ATLAS_PREFIX SIZE PNG|-\n";
+    if (argc != 4 && argc != 5) {
+        std::cerr << "Usage: dense ATLAS_PREFIX SIZE PNG|- [TRACE_DIRECTORY]\n";
         return 2;
     }
 #ifdef _WIN32
     return navigate(std::filesystem::path(argv[1]).u8string(), std::filesystem::path(argv[2]).u8string(),
-                    std::filesystem::path(argv[3]).u8string());
+                    std::filesystem::path(argv[3]).u8string(),
+                    argc == 5 ? std::filesystem::path(argv[4]).u8string() : "");
 #else
-    return navigate(argv[1], argv[2], argv[3]);
+    return navigate(argv[1], argv[2], argv[3], argc == 5 ? argv[4] : "");
 #endif
 }

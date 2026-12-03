@@ -348,6 +348,18 @@ def validate(args, instruments):
 
 
 def build(args, instruments):
+    if args.balance_root:
+        common = ["--data-root", str(args.data_root), "--instrument", *instruments,
+                  "--balance-root", str(args.balance_root), "--workers", str(args.workers)]
+        index = args.database_root / "dense"
+        if args.method != "orb":
+            stage = args.database_root.parent / f".{args.database_root.name}-dense-staging"
+            subprocess.run([sys.executable, "-m", "mineral.dense_bank", *common,
+                            "--output", str(index), "--staging", str(stage)], check=True, cwd=ROOT)
+        if args.method != "dense":
+            subprocess.run([sys.executable, "-m", "mineral.orb_bank", *common,
+                            "--database-root", str(args.database_root)], check=True, cwd=ROOT)
+        return
     raw = args.data_root/"raw/inventory.json"
     inventory = read_json(raw)
     available = {(r["instrument"], r["id"]) for r in inventory["available"]}
@@ -396,6 +408,7 @@ def main(argv=None):
     download.add_argument("--cache", type=Path)
     builder.add_argument("--method", choices=("both", "dense", "orb"), default="both")
     builder.add_argument("--database-root", type=Path, default=BANKS)
+    builder.add_argument("--balance-root", type=Path, help="Build from the prepared brightness calibration")
     builder.add_argument("--fresh", action="store_true")
     validator.add_argument("--dataset", type=Path, default=OUTPUT)
     pack = sub.add_parser("package", help="Create checksum-pinned release archives")
@@ -405,6 +418,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if hasattr(args, "workers") and args.workers < 1:
         parser.error("Worker count must be positive")
+    if args.action == "build" and args.balance_root and args.database_root.resolve() == BANKS.resolve():
+        parser.error("Choose a separate --database-root for brightness-balanced banks")
     source = getattr(args,"source","both")
     instruments = ("MI", "TC") if source == "both" else (source.upper(),)
     try:

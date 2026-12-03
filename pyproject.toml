@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-study = ["pandas>=2,<4", "matplotlib>=3.8,<4", "python-pptx>=1,<2", "jupyterlab>=4,<5"]
+study = ["pandas>=2,<4", "matplotlib>=3.8,<4", "pillow>=9.1", "python-pptx>=1,<2", "jupyterlab>=4,<5"]
 test = ["pytest>=8,<10"]
 
 [project.scripts]
